@@ -10,6 +10,10 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   APP_NAME: "Prop & Ferry"
   IMAGE_BACKEND: "rajivghandi767/prop-ferry-backend"

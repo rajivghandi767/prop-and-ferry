@@ -63,25 +63,43 @@ jobs:
         if: |
           steps.meta.outputs.update-type == 'version-update:semver-patch' ||
           steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ET: ${{ steps.ts.outputs.pr_et }}
+          STARTED_ET: ${{ steps.ts.outputs.started_et }}
+          PR_ISO: ${{ steps.ts.outputs.pr_iso }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
-          printf -v DESC ":package: **${{ env.APP_NAME }} — Dependency PR Opened**\n**:new: Updates Queued (Patch/Minor):**\n> ${{ github.event.pull_request.title }}\n\n:robot: **CI will run automatically. Will auto-merge once all checks pass.**\n:link: **PR:** [#${{ github.event.pull_request.number }}](${{ github.event.pull_request.html_url }})\n:clock3: **PR Created:** ${{ steps.ts.outputs.pr_et }}\n:desktop: **GH Server Started:** ${{ steps.ts.outputs.started_et }}"
+          printf -v DESC ':package: **%s — Dependency PR Opened**\n**:new: Updates Queued (Patch/Minor):**\n> %s\n\n:robot: **CI will run automatically. Will auto-merge once all checks pass.**\n:link: **PR:** [#%s](%s)\n:clock3: **PR Created:** %s\n:desktop: **GH Server Started:** %s' \
+            "$APP_NAME" "$PR_TITLE" "$PR_NUMBER" "$PR_URL" "$PR_ET" "$STARTED_ET"
           PAYLOAD=$(jq -n --arg title "📦 Dependencies Ready for Review" \
                           --arg desc "$DESC" \
-                          --arg ts "${{ steps.ts.outputs.pr_iso }}" \
-                          --argjson color ${{ env.DISCORD_SUCCESS_COLOR }} \
+                          --arg ts "$PR_ISO" \
+                          --argjson color "$DISCORD_SUCCESS_COLOR" \
                           '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
 
       - name: Notify — Major Version PR Opened
         if: steps.meta.outputs.update-type == 'version-update:semver-major'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_ET: ${{ steps.ts.outputs.pr_et }}
+          STARTED_ET: ${{ steps.ts.outputs.started_et }}
+          PR_ISO: ${{ steps.ts.outputs.pr_iso }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
-          printf -v DESC ":rotating_light: **${{ env.APP_NAME }} — Major Version Update**\n**:warning: Manual review required before merging:**\n> ${{ github.event.pull_request.title }}\n\nMajor bumps may contain breaking changes. Check the changelog before approving.\n:link: **PR:** [#${{ github.event.pull_request.number }}](${{ github.event.pull_request.html_url }})\n:clock3: **PR Created:** ${{ steps.ts.outputs.pr_et }}\n:desktop: **GH Server Started:** ${{ steps.ts.outputs.started_et }}"
+          printf -v DESC ':rotating_light: **%s — Major Version Update**\n**:warning: Manual review required before merging:**\n> %s\n\nMajor bumps may contain breaking changes. Check the changelog before approving.\n:link: **PR:** [#%s](%s)\n:clock3: **PR Created:** %s\n:desktop: **GH Server Started:** %s' \
+            "$APP_NAME" "$PR_TITLE" "$PR_NUMBER" "$PR_URL" "$PR_ET" "$STARTED_ET"
           PAYLOAD=$(jq -n --arg title "🚨 Major Dependency Update — Review Required" \
                           --arg desc "$DESC" \
-                          --arg ts "${{ steps.ts.outputs.pr_iso }}" \
-                          --argjson color ${{ env.DISCORD_WARN_COLOR }} \
+                          --arg ts "$PR_ISO" \
+                          --argjson color "$DISCORD_WARN_COLOR" \
                           '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
 
   # ── Fires after CI/CD Pipeline completes on main for a Dependabot merge ────
   notify-merged:
@@ -144,14 +162,24 @@ jobs:
 
       - name: Notify — Dependabot Merge Landed & Verified
         if: steps.check.outputs.is_dependabot == 'true'
+        env:
+          COMMIT_MSG: ${{ steps.check.outputs.commit_msg }}
+          SHORT_SHA: ${{ steps.check.outputs.short_sha }}
+          TRIGGERED_ET: ${{ steps.check.outputs.triggered_et }}
+          STARTED_ET: ${{ steps.check.outputs.started_et }}
+          FINISHED_ET: ${{ steps.check.outputs.finished_et }}
+          DURATION_STR: ${{ steps.check.outputs.duration_str }}
+          STARTED_ISO: ${{ steps.check.outputs.started_iso }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
-          printf -v DESC ":white_check_mark: **${{ env.APP_NAME }} — Dependencies Updated**\n**:new: Merged to main:**\n> ${{ steps.check.outputs.commit_msg }}\n\n:bar_chart: **Status:** CI & Image Build Passed\n:label: **Commit:** \`${{ steps.check.outputs.short_sha }}\`\n:clock3: **CI Triggered:** ${{ steps.check.outputs.triggered_et }}\n:desktop: **GH Server Started:** ${{ steps.check.outputs.started_et }}\n:checkered_flag: **Finished:** ${{ steps.check.outputs.finished_et }} (${{ steps.check.outputs.duration_str }})"
+          printf -v DESC ':white_check_mark: **%s — Dependencies Updated**\n**:new: Merged to main:**\n> %s\n\n:bar_chart: **Status:** CI & Image Build Passed\n:label: **Commit:** `%s`\n:clock3: **CI Triggered:** %s\n:desktop: **GH Server Started:** %s\n:checkered_flag: **Finished:** %s (%s)' \
+            "$APP_NAME" "$COMMIT_MSG" "$SHORT_SHA" "$TRIGGERED_ET" "$STARTED_ET" "$FINISHED_ET" "$DURATION_STR"
           PAYLOAD=$(jq -n --arg title "✅ Dependency Update Merged" \
                           --arg desc "$DESC" \
-                          --arg ts "${{ steps.check.outputs.started_iso }}" \
-                          --argjson color ${{ env.DISCORD_SUCCESS_COLOR }} \
+                          --arg ts "$STARTED_ISO" \
+                          --argjson color "$DISCORD_SUCCESS_COLOR" \
                           '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
 
   # ── Fires when CI/CD Pipeline fails on a Dependabot PR or branch ────────────
   notify-ci-failed:
@@ -203,11 +231,21 @@ jobs:
           PY
 
       - name: Notify — CI Failed on Dependabot Update
+        env:
+          COMMIT_MSG: ${{ steps.fail_info.outputs.commit_msg }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          TRIGGERED_ET: ${{ steps.fail_info.outputs.triggered_et }}
+          STARTED_ET: ${{ steps.fail_info.outputs.started_et }}
+          FAILED_ET: ${{ steps.fail_info.outputs.failed_et }}
+          DURATION_STR: ${{ steps.fail_info.outputs.duration_str }}
+          STARTED_ISO: ${{ steps.fail_info.outputs.started_iso }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
-          printf -v DESC ":x: **${{ env.APP_NAME }} — Dependency Update Failed CI**\n**:warning: Tests or build failed after update:**\n> ${{ steps.fail_info.outputs.commit_msg }}\n\n:wrench: **Action Required:** Review the logs before merging.\n:link: **Logs:** [View Run](${{ github.event.workflow_run.html_url }})\n:clock3: **CI Triggered:** ${{ steps.fail_info.outputs.triggered_et }}\n:desktop: **GH Server Started:** ${{ steps.fail_info.outputs.started_et }}\n:checkered_flag: **Failed:** ${{ steps.fail_info.outputs.failed_et }} (${{ steps.fail_info.outputs.duration_str }})"
+          printf -v DESC ':x: **%s — Dependency Update Failed CI**\n**:warning: Tests or build failed after update:**\n> %s\n\n:wrench: **Action Required:** Review the logs before merging.\n:link: **Logs:** [View Run](%s)\n:clock3: **CI Triggered:** %s\n:desktop: **GH Server Started:** %s\n:checkered_flag: **Failed:** %s (%s)' \
+            "$APP_NAME" "$COMMIT_MSG" "$RUN_URL" "$TRIGGERED_ET" "$STARTED_ET" "$FAILED_ET" "$DURATION_STR"
           PAYLOAD=$(jq -n --arg title "🚨 Dependency Update Failed CI" \
                           --arg desc "$DESC" \
-                          --arg ts "${{ steps.fail_info.outputs.started_iso }}" \
-                          --argjson color ${{ env.DISCORD_FAIL_COLOR }} \
+                          --arg ts "$STARTED_ISO" \
+                          --argjson color "$DISCORD_FAIL_COLOR" \
                           '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
