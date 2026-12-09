@@ -14,6 +14,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   APP_NAME: "Prop & Ferry"
   IMAGE_BACKEND: "rajivghandi767/prop-ferry-backend"
@@ -25,6 +28,10 @@ jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       has_code_changes: ${{ steps.scope.outputs.has_code_changes }}
       started_epoch: ${{ steps.timing.outputs.started_epoch }}
@@ -137,7 +144,7 @@ jobs:
 
       - name: Checkout Repository
         if: steps.scope.outputs.has_code_changes == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build & Test Backend (Python)
         if: steps.scope.outputs.has_code_changes == 'true'
@@ -151,6 +158,8 @@ jobs:
         run: |
           docker build -t prop-ferry-backend:prod-test -f backend/Dockerfile.prod ./backend
           docker run --rm \
+            -e DJANGO_SECRET_KEY="ci-smoke-secret-key" \
+            -e REDIS_URL="redis://localhost:6379/3" \
             prop-ferry-backend:prod-test \
             gunicorn --check-config \
             --workers 2 \
@@ -177,11 +186,14 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04-arm
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -217,6 +229,7 @@ jobs:
           QUEUE_STR: ${{ needs.test.outputs.queue_str }}
           TEST_RESULT: ${{ needs.test.result }}
           BUILD_RESULT: ${{ needs.build-and-push.result }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
           IFS=$'\t' read -r FINISHED_ET DURATION_STR < <(python3 - "${STARTED_EPOCH:-0}" << 'PY'
           import sys
@@ -250,11 +263,15 @@ jobs:
                             --argjson color ${{ env.DISCORD_FAIL_COLOR }} \
                             '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
           fi
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
 
   deploy:
     name: Deploy to Raspberry Pi
     needs: build-and-push
     if: github.ref == 'refs/heads/main' && needs.build-and-push.result == 'success'
+    permissions:
+      contents: read
+      packages: read
+      actions: read
     uses: ./.github/workflows/deploy.yml
     secrets: inherit

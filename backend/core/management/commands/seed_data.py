@@ -2,6 +2,7 @@ import logging
 from typing import Any
 from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 from core.models import Location, Carrier, Route, FlightInstance, Sailing
 
 logger = logging.getLogger(__name__)
@@ -133,7 +134,7 @@ class Command(BaseCommand):
             )
 
             # Generate searchable dates for the next 7 days
-            today = datetime.now().date()
+            today = timezone.localdate()
             is_sea = carriers[carrier].carrier_type == Carrier.CarrierType.SEA
             for i in range(7):
                 if is_sea:

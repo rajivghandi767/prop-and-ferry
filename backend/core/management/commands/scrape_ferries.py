@@ -11,6 +11,7 @@ from typing import Any, Mapping, Optional
 from bs4 import BeautifulSoup
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.utils import timezone as django_timezone
 import requests
 
 from core.constants import (
@@ -241,7 +242,7 @@ class Command(BaseCommand):
         # 1. Guarantee DB Dependencies Exist
         self.bootstrap_locations()
 
-        today = datetime.now().date()
+        today = django_timezone.localdate()
         base_routes = [
             (PORT_PTP, PORT_ROSEAU),
             (PORT_FDF, PORT_ROSEAU),
@@ -500,7 +501,7 @@ class Command(BaseCommand):
                 if month_str.startswith(k):
                     month = FRENCH_MONTHS[k]
                     break
-            today = datetime.now().date()
+            today = django_timezone.localdate()
             year = today.year + 1 if month < today.month - 2 else today.year
             return datetime(year, month, day).date()
         except (ValueError, TypeError, IndexError):

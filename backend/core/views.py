@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from django.core.cache import cache
-from rest_framework import mixins, viewsets
+from django.utils import timezone
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
@@ -16,10 +18,14 @@ from .constants import (
     CACHE_TTL_AVAILABLE_DATES,
     CACHE_TTL_REFERENCE,
     CACHE_TTL_SEARCH,
+    DEFAULT_LIST_PAGE_SIZE,
     MAX_CONNECT_SECONDS,
+    MAX_LOCATION_CODE_LENGTH,
     MIN_CONNECT_FERRY_SECONDS,
     MIN_CONNECT_FLIGHT_SECONDS,
     SEARCH_WINDOW_DAYS,
+    TransportFilter,
+    VALID_TRANSPORT_FILTERS,
 )
 from .models import Carrier, FlightInstance, Location, ReportedIssue, Route, Sailing
 from .serializers import (
@@ -29,15 +35,14 @@ from .serializers import (
     ReportedIssueSerializer,
     RouteSerializer,
     SailingSerializer,
+    get_leg_arrival_date,
+    get_leg_arrival_time,
+    get_leg_departure_time,
 )
 
 
-def _get_leg_departure_time(leg: FlightInstance | Sailing) -> time | None:
-    return leg.departure_time if isinstance(leg, Sailing) else leg.route.departure_time
-
-
-def _get_leg_arrival_time(leg: FlightInstance | Sailing) -> time | None:
-    return leg.arrival_time if isinstance(leg, Sailing) else leg.route.arrival_time
+class StandardResultsPagination(PageNumberPagination):
+    page_size = DEFAULT_LIST_PAGE_SIZE
 
 
 def get_sliding_window(today: date | None = None) -> tuple[date, date]:
@@ -49,7 +54,7 @@ def get_sliding_window(today: date | None = None) -> tuple[date, date]:
     - Mon, Tue (weekday 0..1): window ends on upcoming Wednesday (weekday 2)
     """
     if today is None:
-        today = date.today()
+        today = timezone.localdate()
     window_start = today + timedelta(days=1)
     weekday = today.weekday()  # Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6
     if weekday in (2, 3, 4, 5):
@@ -141,8 +146,23 @@ class CarrierViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class SailingViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Sailing.objects.all()
+    queryset = (
+        Sailing.objects.select_related(
+            "route",
+            "route__origin",
+            "route__origin__parent",
+            "route__destination",
+            "route__destination__parent",
+            "route__carrier",
+        )
+        .prefetch_related(
+            "route__origin__sub_locations",
+            "route__destination__sub_locations",
+        )
+        .order_by("date", "departure_time", "id")
+    )
     serializer_class = SailingSerializer
+    pagination_class = StandardResultsPagination
 
 
 class ReportedIssueViewSet(
@@ -165,8 +185,22 @@ class ReportedIssueViewSet(
 
 
 class RouteViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Route.objects.all()
+    queryset = (
+        Route.objects.select_related(
+            "origin",
+            "origin__parent",
+            "destination",
+            "destination__parent",
+            "carrier",
+        )
+        .prefetch_related(
+            "origin__sub_locations",
+            "destination__sub_locations",
+        )
+        .order_by("id")
+    )
     serializer_class = RouteSerializer
+    pagination_class = StandardResultsPagination
 
     def _compute_available_dates(
         self, origin_aliases: list[str], dest_aliases: list[str]
@@ -260,22 +294,24 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                     continue
 
                 l1_is_ferry = isinstance(l1, Sailing)
-                l1_arr_time = _get_leg_arrival_time(l1)
+                l1_arr_time = get_leg_arrival_time(l1)
                 if not l1_arr_time:
                     continue
 
-                l1_arr_dt = datetime.combine(l1.date, l1_arr_time)
+                l1_arr_date = get_leg_arrival_date(l1)
+                l1_arr_dt = datetime.combine(l1_arr_date, l1_arr_time)
                 dest_code = l1.route.destination.code
                 l1_dest_aliases = hub_alias_map.get(dest_code, {dest_code})
 
                 candidate_l2 = (
-                    leg2_by_date[l1.date] + leg2_by_date[l1.date + timedelta(days=1)]
+                    leg2_by_date[l1_arr_date]
+                    + leg2_by_date[l1_arr_date + timedelta(days=1)]
                 )
                 for l2 in candidate_l2:
                     if l2.route.origin.code not in l1_dest_aliases:
                         continue
                     l2_is_ferry = isinstance(l2, Sailing)
-                    l2_dep_time = _get_leg_departure_time(l2)
+                    l2_dep_time = get_leg_departure_time(l2)
                     if not l2_dep_time:
                         continue
 
@@ -299,9 +335,16 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
         dest_query = (request.GET.get("destination") or "").strip().upper()
 
         if not origin_query or not dest_query:
-            return Response({"error": "Missing parameters"}, status=400)
-        if len(origin_query) > 10 or len(dest_query) > 10:
-            return Response({"error": "Invalid parameters"}, status=400)
+            return Response(
+                {"error": "Missing parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if (
+            len(origin_query) > MAX_LOCATION_CODE_LENGTH
+            or len(dest_query) > MAX_LOCATION_CODE_LENGTH
+        ):
+            return Response(
+                {"error": "Invalid parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
 
         window_start, window_end = get_sliding_window()
         cache_key = f"prop_dates_{origin_query}_{dest_query}"
@@ -327,7 +370,9 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                 .get(code=dest_query)
             )
         except Location.DoesNotExist:
-            return Response({"error": "Location not found"}, status=404)
+            return Response(
+                {"error": "Location not found"}, status=status.HTTP_404_NOT_FOUND
+            )
 
         origin_aliases = origin_loc.resolve_aliases()
         dest_aliases = dest_loc.resolve_aliases()
@@ -364,12 +409,26 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
         origin_query = (request.GET.get("origin") or "").strip().upper()
         dest_query = (request.GET.get("destination") or "").strip().upper()
         target_date_str = (request.GET.get("date") or "").strip()
-        transport_filter = (request.GET.get("filter") or "all").strip().lower()
+        transport_filter = (
+            request.GET.get("filter") or TransportFilter.ALL
+        ).strip().lower()
 
         if not origin_query or not dest_query:
-            return Response({"error": "Missing parameters"}, status=400)
-        if len(origin_query) > 10 or len(dest_query) > 10:
-            return Response({"error": "Invalid parameters"}, status=400)
+            return Response(
+                {"error": "Missing parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if (
+            len(origin_query) > MAX_LOCATION_CODE_LENGTH
+            or len(dest_query) > MAX_LOCATION_CODE_LENGTH
+        ):
+            return Response(
+                {"error": "Invalid parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if transport_filter not in VALID_TRANSPORT_FILTERS:
+            return Response(
+                {"error": "Invalid filter parameter"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             origin_loc = (
@@ -383,7 +442,9 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                 .get(code=dest_query)
             )
         except Location.DoesNotExist:
-            return Response({"error": "Invalid parameters"}, status=400)
+            return Response(
+                {"error": "Invalid parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
 
         origin_aliases = origin_loc.resolve_aliases()
         dest_aliases = dest_loc.resolve_aliases()
@@ -404,7 +465,9 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
         try:
             target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
         except ValueError:
-            return Response({"error": "Invalid parameters"}, status=400)
+            return Response(
+                {"error": "Invalid parameters"}, status=status.HTTP_400_BAD_REQUEST
+            )
 
         cache_key = f"prop_search_{origin_query}_{dest_query}_{target_date_str}_{transport_filter}"
         cached = cache.get(cache_key)
@@ -516,6 +579,7 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
         for i in range(SEARCH_WINDOW_DAYS):
             check_date = target_date + timedelta(days=i)
             next_date = check_date + timedelta(days=1)
+            day_after_next = check_date + timedelta(days=2)
             day_itineraries: list[dict[str, Any]] = []
 
             for f in (x for x in direct_flights if x.date == check_date):
@@ -542,18 +606,27 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                 *(s for s in leg1_ferries if s.date == check_date),
             ]
             l2_candidates_all: list[FlightInstance | Sailing] = [
-                *(f for f in leg2_flights if f.date in (check_date, next_date)),
-                *(s for s in leg2_ferries if s.date in (check_date, next_date)),
+                *(
+                    f
+                    for f in leg2_flights
+                    if f.date in (check_date, next_date, day_after_next)
+                ),
+                *(
+                    s
+                    for s in leg2_ferries
+                    if s.date in (check_date, next_date, day_after_next)
+                ),
             ]
 
             # Unified connection stitcher across all 4 transport permutations (FF, FS, SF, SS)
             for l1 in day_l1_all:
                 l1_is_ferry = isinstance(l1, Sailing)
-                l1_arr_time = _get_leg_arrival_time(l1)
+                l1_arr_time = get_leg_arrival_time(l1)
                 if not l1_arr_time:
                     continue
 
-                l1_arr_dt = datetime.combine(l1.date, l1_arr_time)
+                l1_arr_date = get_leg_arrival_date(l1)
+                l1_arr_dt = datetime.combine(l1_arr_date, l1_arr_time)
                 hub_code = l1.route.destination.code
                 hub_city = l1.route.destination.city
                 l1_dest_aliases = hub_alias_map.get(hub_code, {hub_code})
@@ -563,7 +636,7 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                     if l2.route.origin.code not in l1_dest_aliases:
                         continue
                     l2_is_ferry = isinstance(l2, Sailing)
-                    l2_dep_time = _get_leg_departure_time(l2)
+                    l2_dep_time = get_leg_departure_time(l2)
                     if not l2_dep_time:
                         continue
 
@@ -584,7 +657,7 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                         connect_mode = "Ferry" if l2_is_ferry else "Flight"
                         connect_icon = "⛴️" if l2_is_ferry else "✈️"
 
-                        if l1.date != l2.date:
+                        if l1_arr_date != l2.date:
                             layover_text = (
                                 f"🌙 Overnight Layover: {hours}h {mins}m in {hub_city} "
                                 f"• Connect via {connect_mode}"

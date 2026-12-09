@@ -25,8 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Create all directories upfront with proper permissions
 RUN mkdir -p /home/backend/django/staticfiles \
-             /home/backend/django/mediafiles \
-             /home/backend/django/logs && \
+             /home/backend/django/mediafiles && \
     chown -R backend:backend_group /home/backend && \
     chmod -R 755 /home/backend/django
 
@@ -40,14 +39,6 @@ RUN uv export --frozen --no-emit-project --no-dev --group prod -o /tmp/requireme
 
 # Copy application code
 COPY --chown=backend:backend_group . .
-    
-# Create log files with proper permissions
-RUN touch /home/backend/django/logs/prop-ferry.log \
-          /home/backend/django/logs/errors.log \
-          /home/backend/django/logs/gunicorn-access.log \
-          /home/backend/django/logs/gunicorn-error.log && \
-    chown backend:backend_group /home/backend/django/logs/*.log && \
-    chmod 664 /home/backend/django/logs/*.log
 
 # Switch to backend user
 USER backend
@@ -59,7 +50,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
 # Document the port (no expose to host needed)
 EXPOSE 8000
 
-# Pi 4B optimized gunicorn with logging
+# Pi 4B optimized gunicorn logging to stdout/stderr (rotated by Docker)
 CMD ["gunicorn", \
      "--workers", "2", \
      "--threads", "2", \
@@ -69,8 +60,8 @@ CMD ["gunicorn", \
      "--max-requests-jitter", "100", \
      "--bind", "0.0.0.0:8000", \
      "--preload", \
-     "--access-logfile", "/home/backend/django/logs/gunicorn-access.log", \
-     "--error-logfile", "/home/backend/django/logs/gunicorn-error.log", \
+     "--access-logfile", "-", \
+     "--error-logfile", "-", \
      "--log-level", "info", \
      "--timeout", "30", \
      "config.wsgi:application"]
