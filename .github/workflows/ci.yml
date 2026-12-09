@@ -28,6 +28,10 @@ jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       has_code_changes: ${{ steps.scope.outputs.has_code_changes }}
       started_epoch: ${{ steps.timing.outputs.started_epoch }}
@@ -265,5 +269,9 @@ jobs:
     name: Deploy to Raspberry Pi
     needs: build-and-push
     if: github.ref == 'refs/heads/main' && needs.build-and-push.result == 'success'
+    permissions:
+      contents: read
+      packages: read
+      actions: read
     uses: ./.github/workflows/deploy.yml
     secrets: inherit

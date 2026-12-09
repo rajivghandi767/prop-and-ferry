@@ -32,6 +32,7 @@ concurrency:
 permissions:
   contents: read
   packages: read
+  actions: read
 
 env:
   APP_NAME: "Prop & Ferry"
