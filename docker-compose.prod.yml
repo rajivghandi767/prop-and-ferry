@@ -23,7 +23,7 @@ services:
         python manage.py enrich_carriers &&
         python manage.py collectstatic --noinput"
 
-  # Portfolio Backend - Django
+  # Prop & Ferry Backend - Django
   prop-ferry-backend:
     image: ghcr.io/rajivghandi767/prop-ferry-backend:${IMAGE_TAG:-latest}
     container_name: prop-ferry-backend

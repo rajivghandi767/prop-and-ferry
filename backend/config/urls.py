@@ -29,7 +29,7 @@ def api_root(request: HttpRequest) -> JsonResponse:
 
     return JsonResponse(
         {
-            "message": "Port & Ferry Web App API",
+            "message": "Prop & Ferry Web App API",
             "status": "running",
             "version": "1.0",
             "api_url": f"{base_url}api/",

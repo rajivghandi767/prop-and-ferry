@@ -17,7 +17,7 @@ class Command(BaseCommand):
             )
             return
 
-        # Identify stubs: Locations with no city, Carriers with the default fetch_routes name
+        # Identify stubs: Locations with no city, Carriers with placeholder "Airline <code>" names
         unenriched_locs = Location.objects.filter(city__exact="")
         unenriched_carriers = Carrier.objects.filter(name__startswith="Airline ")
 

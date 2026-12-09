@@ -63,10 +63,7 @@ class Command(BaseCommand):
         self.sailings_to_create: list[Sailing] = []
 
     def bootstrap_locations(self) -> None:
-        """
-        Removes dependency on seed_data.py or fetch_routes.py.
-        Ensures ferry terminals exist and are correctly linked to their parent airports.
-        """
+        """Ensure ferry terminals exist and are linked to their parent airports."""
         terminals = {
             PORT_ROSEAU: {
                 "name": "Roseau Ferry Terminal",
