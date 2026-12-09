@@ -144,6 +144,7 @@ jobs:
         run: |
           docker build -t prop-ferry-backend:test -f backend/Dockerfile ./backend
           docker run --rm prop-ferry-backend:test python manage.py test
+          docker run --rm prop-ferry-backend:test mypy .
 
       - name: Verify Production Backend Image & Gunicorn Config
         if: steps.scope.outputs.has_code_changes == 'true'
