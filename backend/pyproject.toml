@@ -4,25 +4,25 @@ version = "0.1.0"
 description = "Backend API and Route Stitcher for Prop & Ferry"
 requires-python = ">=3.14"
 dependencies = [
-    "beautifulsoup4",
-    "django",
-    "django-prometheus",
-    "djangorestframework",
-    "redis",
-    "requests",
+    "beautifulsoup4>=4.15.0",
+    "django>=6.0.11",
+    "django-prometheus>=2.5.0",
+    "djangorestframework>=3.18.3",
+    "redis>=8.2.0",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]
 prod = [
-    "gunicorn",
-    "psycopg",
+    "gunicorn>=27.0.1",
+    "psycopg>=3.3.9",
 ]
 dev = [
-    "django-cors-headers",
-    "django-stubs[compatible-mypy]",
-    "djangorestframework-stubs[compatible-mypy]",
-    "mypy",
-    "psycopg[binary]",
-    "types-beautifulsoup4",
-    "types-requests",
+    "django-cors-headers>=4.9.0",
+    "django-stubs[compatible-mypy]>=6.1.2",
+    "djangorestframework-stubs[compatible-mypy]>=3.18.2",
+    "mypy>=2.4.1",
+    "psycopg[binary]>=3.3.9",
+    "types-beautifulsoup4>=4.12.0.20250516",
+    "types-requests>=2.33.0.20261030",
 ]
