@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from email.utils import format_datetime
 from http import HTTPStatus
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.urls import reverse
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from core.constants import (
     CloudflareHTTPStatus,
@@ -1000,6 +1001,93 @@ class PipelineAndSchedulerTests(TestCase):
                 timestamp_iso="2026-11-18T07:30:00Z",
             )
         )
+
+
+class Wave1HardeningTests(TestCase):
+    def setUp(self) -> None:
+        cache.clear()
+        self.client = APIClient()
+        self.air = Carrier.objects.create(
+            code="AA", name="American Airlines", carrier_type="AIR"
+        )
+        self.jfk = Location.objects.create(
+            code="JFK", name="JFK", city="New York", country="USA", location_type="APT"
+        )
+        self.anu = Location.objects.create(
+            code="ANU", name="VC Bird", city="St John's", country="Antigua", location_type="APT"
+        )
+        self.dom = Location.objects.create(
+            code="DOM", name="Douglas-Charles", city="Marigot", country="Dominica", location_type="APT"
+        )
+
+    def test_overnight_leg1_arrival_date_and_connection(self) -> None:
+        # Red-eye Leg 1: departs 22:30 on 2026-08-01, arrives 04:15 on 2026-08-02
+        redeye_route = Route.objects.create(
+            origin=self.jfk,
+            destination=self.anu,
+            carrier=self.air,
+            flight_number="AA901",
+            departure_time=time(22, 30),
+            arrival_time=time(4, 15),
+            duration_minutes=345,
+        )
+        FlightInstance.objects.create(
+            route=redeye_route,
+            date=date(2026, 8, 1),
+            price_amount=Decimal("299.00"),
+            available_seats=5,
+        )
+        # Connecting Leg 2: departs 07:00 on 2026-08-02 (2h 45m after arrival)
+        hopper_route = Route.objects.create(
+            origin=self.anu,
+            destination=self.dom,
+            carrier=self.air,
+            flight_number="LI202",
+            departure_time=time(7, 0),
+            arrival_time=time(7, 45),
+            duration_minutes=45,
+        )
+        FlightInstance.objects.create(
+            route=hopper_route,
+            date=date(2026, 8, 2),
+            price_amount=Decimal("120.00"),
+            available_seats=4,
+        )
+
+        resp = self.client.get(
+            "/api/routes/search/?origin=JFK&destination=DOM&date=2026-08-01"
+        )
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        results = resp.json()["results"]
+        self.assertEqual(len(results), 1)
+        leg1 = results[0]["legs"][0]
+        self.assertEqual(leg1["departure_date"], "2026-08-01")
+        self.assertEqual(leg1["arrival_date"], "2026-08-02")
+        self.assertIn("2h 45m Layover", leg1["layover_text"])
+
+    def test_search_rejects_invalid_transport_filter(self) -> None:
+        resp = self.client.get(
+            "/api/routes/search/?origin=JFK&destination=DOM&date=2026-08-01&filter=rocket"
+        )
+        self.assertEqual(resp.status_code, HTTPStatus.BAD_REQUEST)
+
+    def test_routes_and_sailings_endpoints_are_paginated(self) -> None:
+        Route.objects.create(
+            origin=self.jfk,
+            destination=self.anu,
+            carrier=self.air,
+            flight_number="AA100",
+            departure_time=time(9, 0),
+            arrival_time=time(13, 0),
+            duration_minutes=240,
+        )
+        routes_resp = self.client.get("/api/routes/")
+        self.assertEqual(routes_resp.status_code, HTTPStatus.OK)
+        self.assertIn("results", routes_resp.json())
+
+        sailings_resp = self.client.get("/api/sailings/")
+        self.assertEqual(sailings_resp.status_code, HTTPStatus.OK)
+        self.assertIn("results", sailings_resp.json())
 
 
 

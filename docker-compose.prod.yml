@@ -37,7 +37,6 @@ services:
     env_file: .env
     volumes:
       - prop-ferry_static:/home/backend/django/staticfiles
-      - prop-ferry_logs:/home/backend/django/logs
     user: "backend:backend_group"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health/"]
@@ -58,8 +57,6 @@ services:
       prop-ferry-backend-init:
         condition: service_completed_successfully
     env_file: .env
-    volumes:
-      - prop-ferry_logs:/home/backend/django/logs
     user: "backend:backend_group"
     command: ["python", "manage.py", "run_scheduler"]
     healthcheck:
@@ -82,7 +79,6 @@ services:
         condition: service_healthy
     volumes:
       - prop-ferry_static:/usr/share/nginx/html/static:ro
-      - prop-ferry_logs:/var/log/nginx
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/nginx-status/"]
       interval: 30s
@@ -92,8 +88,6 @@ services:
 volumes:
   prop-ferry_static:
     name: prop-ferry_static
-  prop-ferry_logs:
-    name: prop-ferry_logs
 
 networks:
   core:

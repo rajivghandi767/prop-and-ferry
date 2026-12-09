@@ -9,6 +9,7 @@ import time
 from typing import Any, Mapping
 
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone as django_timezone
 import requests
 
 from core.constants import (
@@ -466,7 +467,7 @@ class Command(BaseCommand):
             )
             raise CommandError("Missing DUFFEL_ACCESS_TOKEN in environment.")
 
-        today = datetime.now().date()
+        today = django_timezone.localdate()
         deleted_flights, _ = FlightInstance.objects.filter(date__lt=today).delete()
         if deleted_flights:
             self.stdout.write(f"🧹 Pruned {deleted_flights} past flight instances.")

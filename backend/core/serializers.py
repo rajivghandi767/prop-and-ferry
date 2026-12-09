@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, time, timedelta
 from typing import Any
 from rest_framework import serializers
 
@@ -7,6 +8,23 @@ from .constants import MAX_ISSUE_NOTE_LENGTH, SOLD_OUT_LABEL
 from .models import Carrier, FlightInstance, Location, ReportedIssue, Route, Sailing
 
 type TransitLeg = FlightInstance | Sailing
+
+
+def get_leg_departure_time(leg: TransitLeg) -> time | None:
+    return leg.departure_time if isinstance(leg, Sailing) else leg.route.departure_time
+
+
+def get_leg_arrival_time(leg: TransitLeg) -> time | None:
+    return leg.arrival_time if isinstance(leg, Sailing) else leg.route.arrival_time
+
+
+def get_leg_arrival_date(leg: TransitLeg) -> date:
+    """Return the leg's arrival date, advancing by 1 day when arrival wraps past midnight."""
+    dep_time = get_leg_departure_time(leg)
+    arr_time = get_leg_arrival_time(leg)
+    if dep_time is not None and arr_time is not None and arr_time < dep_time:
+        return leg.date + timedelta(days=1)
+    return leg.date
 
 
 class LocationSerializer(serializers.ModelSerializer):
@@ -126,18 +144,14 @@ class ItineraryLegSerializer(serializers.Serializer):
         return obj.date.strftime("%Y-%m-%d")
 
     def get_arrival_date(self, obj: TransitLeg) -> str:
-        return obj.date.strftime("%Y-%m-%d")
+        return get_leg_arrival_date(obj).strftime("%Y-%m-%d")
 
     def get_departure_time(self, obj: TransitLeg) -> str:
-        dep_time = (
-            obj.departure_time if isinstance(obj, Sailing) else obj.route.departure_time
-        )
+        dep_time = get_leg_departure_time(obj)
         return dep_time.strftime("%H:%M") if dep_time else "00:00"
 
     def get_arrival_time(self, obj: TransitLeg) -> str:
-        arr_time = (
-            obj.arrival_time if isinstance(obj, Sailing) else obj.route.arrival_time
-        )
+        arr_time = get_leg_arrival_time(obj)
         return arr_time.strftime("%H:%M") if arr_time else "00:00"
 
     def get_duration_minutes(self, obj: TransitLeg) -> int | None:

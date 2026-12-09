@@ -7,6 +7,10 @@ on:
     workflows: ["CI/CD Pipeline"]
     types: [completed]
 
+permissions:
+  contents: read
+  pull-requests: read
+
 env:
   APP_NAME: "Prop & Ferry"
   DISCORD_SUCCESS_COLOR: "3066993"   # Green

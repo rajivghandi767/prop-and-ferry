@@ -29,6 +29,10 @@ concurrency:
   group: deploy-prop-and-ferry
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  packages: read
+
 env:
   APP_NAME: "Prop & Ferry"
   REGISTRY: "ghcr.io"
@@ -94,11 +98,11 @@ jobs:
               fh.write(f"queue_str={queue_str}\n")
           PY
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Import Secrets from Vault
         id: vault-secrets
-        uses: hashicorp/vault-action@v3
+        uses: hashicorp/vault-action@4c06c5ccf5c0761b6029f56cfb1dcf5565918a3b # v3
         with:
           url: https://vault.rajivwallace.com
           method: approle
@@ -119,26 +123,52 @@ jobs:
             secret/data/prop-ferry-prod REDIS_URL | REDIS_URL ;
 
       - name: Generate .env.prod
+        env:
+          TAG_TO_DEPLOY: ${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}
         run: |
-          cat << 'EOF' > .env.prod
-          IMAGE_TAG='${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}'
-          DJANGO_SECRET_KEY='${{ env.DJANGO_SECRET_KEY }}'
-          ALLOWED_HOSTS='${{ env.ALLOWED_HOSTS }}'
-          CSRF_TRUSTED_ORIGINS='${{ env.CSRF_TRUSTED_ORIGINS }}'
-          POSTGRES_HOST='${{ env.POSTGRES_HOST }}'
-          POSTGRES_PORT='${{ env.POSTGRES_PORT }}'
-          POSTGRES_USER='${{ env.POSTGRES_USER }}'
-          POSTGRES_PASSWORD='${{ env.POSTGRES_PASSWORD }}'
-          POSTGRES_DB='${{ env.POSTGRES_DB }}'
-          DISCORD_WEBHOOK_URL='${{ env.DISCORD_WEBHOOK_URL }}'
-          DISCORD_DATAPIPES_WEBHOOK_URL='${{ env.DISCORD_DATAPIPES_WEBHOOK_URL }}'
-          DUFFEL_ACCESS_TOKEN='${{ env.DUFFEL_ACCESS_TOKEN }}'
-          REDIS_URL='${{ env.REDIS_URL }}'
-          EOF
-          sed -i 's/^[ \t]*//' .env.prod
+          python3 - << 'PY'
+          import os, re
+
+          tag = os.environ.get("TAG_TO_DEPLOY", "latest").strip()
+          if not re.fullmatch(r"[A-Za-z0-9._-]+", tag):
+              raise SystemExit(f"Invalid TAG_TO_DEPLOY: {tag!r}")
+
+          keys = [
+              "DJANGO_SECRET_KEY",
+              "ALLOWED_HOSTS",
+              "CSRF_TRUSTED_ORIGINS",
+              "POSTGRES_HOST",
+              "POSTGRES_PORT",
+              "POSTGRES_USER",
+              "POSTGRES_PASSWORD",
+              "POSTGRES_DB",
+              "DISCORD_WEBHOOK_URL",
+              "DISCORD_DATAPIPES_WEBHOOK_URL",
+              "DUFFEL_ACCESS_TOKEN",
+              "REDIS_URL",
+          ]
+          def fmt_dotenv(val: str) -> str:
+              if "'" not in val and "\n" not in val:
+                  return f"'{val}'"
+              escaped = (
+                  val.replace("\\", "\\\\")
+                  .replace('"', '\\"')
+                  .replace("$", "\\$")
+                  .replace("\n", "\\n")
+              )
+              return f'"{escaped}"'
+
+          lines = [f"IMAGE_TAG={fmt_dotenv(tag)}"]
+          for key in keys:
+              lines.append(f"{key}={fmt_dotenv(os.environ.get(key, ''))}")
+
+          fd = os.open(".env.prod", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(fd, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
 
       - name: Set up SSH
-        uses: webfactory/ssh-agent@v0.9.0
+        uses: webfactory/ssh-agent@dc588b651fe13675774614f8e6a936a468676387 # v0.9.0
         with:
           ssh-private-key: ${{ secrets.RASPBERRY_PI_SSH_KEY }}
 
@@ -149,25 +179,32 @@ jobs:
 
       - name: Sync Files to Deploy Host
         run: |
-          ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "mkdir -p ${{ env.DEPLOY_DIR }} && cd ${{ env.DEPLOY_DIR }} && cp .env .env.bak 2>/dev/null || true"
-          scp docker-compose.prod.yml ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }}:${{ env.DEPLOY_DIR }}/docker-compose.yml
-          scp .env.prod ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }}:${{ env.DEPLOY_DIR }}/.env
+          ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p '${DEPLOY_DIR}' && cd '${DEPLOY_DIR}' && cp .env .env.bak 2>/dev/null || true"
+          scp docker-compose.prod.yml "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/docker-compose.yml"
+          scp -p .env.prod "${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_DIR}/.env"
+          ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "chmod 600 '${DEPLOY_DIR}/.env'"
 
       - name: Pull Latest Images (Locked)
+        env:
+          CURRENT_TAG: ${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
         run: |
-          CURRENT_TAG="${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}"
-          ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "exec 9>/tmp/ghcr_pull.lock; flock -w 300 9; echo \"${{ secrets.GITHUB_TOKEN }}\" | docker login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin && cd ${{ env.DEPLOY_DIR }} && IMAGE_TAG=$CURRENT_TAG docker compose pull -q"
+          [[ "$CURRENT_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
+          printf '%s\n' "$GH_TOKEN" | ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "exec 9>/tmp/ghcr_pull.lock; flock -w 300 9; docker login '${REGISTRY}' -u '${GH_ACTOR}' --password-stdin && cd '${DEPLOY_DIR}' && IMAGE_TAG='${CURRENT_TAG}' docker compose pull -q </dev/null"
 
       - name: Check Versions and Deploy (Serialized on Pi)
         id: deploy
+        env:
+          CURRENT_TAG: ${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}
+          IS_MANUAL_DEPLOY: ${{ (inputs.FORCE_DEPLOY || github.event.inputs.FORCE_DEPLOY) == 'true' }}
         run: |
-          CURRENT_TAG="${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}"
-          IS_MANUAL_DEPLOY="${{ (inputs.FORCE_DEPLOY || github.event.inputs.FORCE_DEPLOY) == 'true' }}"
+          [[ "$CURRENT_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
 
-          BACKEND_IMAGE_ID=$(ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "docker image inspect ${{ env.REGISTRY }}/${{ env.IMAGE_BACKEND }}:$CURRENT_TAG --format '{{.Id}}' 2>/dev/null || echo 'missing'")
-          BACKEND_RUNNING_ID=$(ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "cd ${{ env.DEPLOY_DIR }}; CID=\$(docker compose ps -q prop-ferry-backend 2>/dev/null); if [ ! -z \"\$CID\" ]; then docker inspect --format '{{.Image}}' \$CID; else echo 'none'; fi")
-          NGINX_IMAGE_ID=$(ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "docker image inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NGINX }}:$CURRENT_TAG --format '{{.Id}}' 2>/dev/null || echo 'missing'")
-          NGINX_RUNNING_ID=$(ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "cd ${{ env.DEPLOY_DIR }}; CID=\$(docker compose ps -q prop-ferry-nginx 2>/dev/null); if [ ! -z \"\$CID\" ]; then docker inspect --format '{{.Image}}' \$CID; else echo 'none'; fi")
+          BACKEND_IMAGE_ID=$(ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "docker image inspect '${REGISTRY}/${IMAGE_BACKEND}:${CURRENT_TAG}' --format '{{.Id}}' 2>/dev/null || echo 'missing'")
+          BACKEND_RUNNING_ID=$(ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "cd '${DEPLOY_DIR}'; CID=\$(docker compose ps -q prop-ferry-backend 2>/dev/null); if [ -n \"\$CID\" ]; then docker inspect --format '{{.Image}}' \$CID; else echo 'none'; fi")
+          NGINX_IMAGE_ID=$(ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "docker image inspect '${REGISTRY}/${IMAGE_NGINX}:${CURRENT_TAG}' --format '{{.Id}}' 2>/dev/null || echo 'missing'")
+          NGINX_RUNNING_ID=$(ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "cd '${DEPLOY_DIR}'; CID=\$(docker compose ps -q prop-ferry-nginx 2>/dev/null); if [ -n \"\$CID\" ]; then docker inspect --format '{{.Image}}' \$CID; else echo 'none'; fi")
 
           echo "🔎 Version Check (Backend): Running [$BACKEND_RUNNING_ID] vs Pulled [$BACKEND_IMAGE_ID]"
           echo "🔎 Version Check (Nginx):   Running [$NGINX_RUNNING_ID] vs Pulled [$NGINX_IMAGE_ID]"
@@ -181,7 +218,7 @@ jobs:
               SHOULD_DEPLOY=true
           elif [ "$BACKEND_IMAGE_ID" = "$BACKEND_RUNNING_ID" ] && [ "$NGINX_IMAGE_ID" = "$NGINX_RUNNING_ID" ]; then
               echo "✅ Running images match the latest remote images. Skipping unnecessary deploy."
-              echo "status=SKIPPED" >> $GITHUB_OUTPUT
+              echo "status=SKIPPED" >> "$GITHUB_OUTPUT"
           else
               echo "🚀 Image Change detected. Proceeding with deploy..."
               SHOULD_DEPLOY=true
@@ -189,17 +226,20 @@ jobs:
 
           if [ "$SHOULD_DEPLOY" = "true" ]; then
               echo "🚀 Deploying and checking container health (serialized via /tmp/pi_app_deploy.lock)..."
-              if ! ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "exec 9>/tmp/pi_app_deploy.lock; flock -w 600 9; cd ${{ env.DEPLOY_DIR }} && chmod 600 .env && IMAGE_TAG=$CURRENT_TAG docker compose up -d --wait --remove-orphans"; then
+              if ! ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "exec 9>/tmp/pi_app_deploy.lock; flock -w 600 9; cd '${DEPLOY_DIR}' && chmod 600 .env && IMAGE_TAG='${CURRENT_TAG}' docker compose up -d --wait --remove-orphans"; then
                   echo "🚨 Healthchecks failed! Reverting to last stable tag..."
-                  ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "exec 9>/tmp/pi_app_deploy.lock; flock -w 600 9; cd ${{ env.DEPLOY_DIR }} && if [ -f .env.bak ]; then mv .env.bak .env; docker compose up -d --remove-orphans; fi"
+                  ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "exec 9>/tmp/pi_app_deploy.lock; flock -w 600 9; cd '${DEPLOY_DIR}' && if [ -f .env.bak ]; then mv .env.bak .env && chmod 600 .env; docker compose up -d --remove-orphans; fi"
                   exit 1
               fi
-              ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "cd ${{ env.DEPLOY_DIR }} && rm -f .env.bak && docker image prune -f"
-              echo "status=UPDATED" >> $GITHUB_OUTPUT
+              ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "cd '${DEPLOY_DIR}' && rm -f .env.bak && docker image prune -f"
+              echo "status=UPDATED" >> "$GITHUB_OUTPUT"
           fi
 
-          ssh ${{ env.DEPLOY_USER }}@${{ env.DEPLOY_HOST }} "docker logout ${{ env.REGISTRY }}"
+      - name: Cleanup Secrets & Registry Session
+        if: always()
+        run: |
           rm -f .env.prod
+          ssh "${DEPLOY_USER}@${DEPLOY_HOST}" "docker logout '${REGISTRY}'" || true
 
       - name: Notify Success
         if: success()
@@ -209,6 +249,9 @@ jobs:
           STARTED_ET: ${{ steps.timing.outputs.started_et }}
           TRIGGERED_ET: ${{ steps.timing.outputs.triggered_et }}
           QUEUE_STR: ${{ steps.timing.outputs.queue_str }}
+          CURRENT_TAG: ${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}
+          DEPLOY_STATUS: ${{ steps.deploy.outputs.status }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
           IFS=$'\t' read -r FINISHED_ET DURATION_STR < <(python3 - "${STARTED_EPOCH:-0}" << 'PY'
           import sys
@@ -227,23 +270,24 @@ jobs:
           PY
           )
           TS_ISO="${STARTED_ISO:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
-          CURRENT_TAG="${{ inputs.TAG_TO_DEPLOY || github.event.inputs.TAG_TO_DEPLOY || 'latest' }}"
-          if [ "${{ steps.deploy.outputs.status }}" == "UPDATED" ]; then
-              printf -v DESC ":unicorn: **${{ env.APP_NAME }} Update Deployed**\n**:new: New Version Live:**\n• **Tag:** $CURRENT_TAG\n• **Backend:** ${{ env.IMAGE_BACKEND }}\n• **Nginx (SPA + API Proxy):** ${{ env.IMAGE_NGINX }}\n\n:bar_chart: **Status:** Healthy\n:clock3: **Triggered:** ${TRIGGERED_ET}\n:strawberry: **Pi Runner Started:** ${STARTED_ET} (${QUEUE_STR})\n:checkered_flag: **Finished:** ${FINISHED_ET} (${DURATION_STR})"
+          if [ "$DEPLOY_STATUS" = "UPDATED" ]; then
+              printf -v DESC ":unicorn: **${APP_NAME} Update Deployed**\n**:new: New Version Live:**\n• **Tag:** %s\n• **Backend:** %s\n• **Nginx (SPA + API Proxy):** %s\n\n:bar_chart: **Status:** Healthy\n:clock3: **Triggered:** %s\n:strawberry: **Pi Runner Started:** %s (%s)\n:checkered_flag: **Finished:** %s (%s)" \
+                "$CURRENT_TAG" "$IMAGE_BACKEND" "$IMAGE_NGINX" "$TRIGGERED_ET" "$STARTED_ET" "$QUEUE_STR" "$FINISHED_ET" "$DURATION_STR"
               PAYLOAD=$(jq -n --arg title "🚀 Deployment Successful" \
                               --arg desc "$DESC" \
                               --arg ts "$TS_ISO" \
-                              --argjson color ${{ env.DISCORD_SUCCESS_COLOR }} \
+                              --argjson color "$DISCORD_SUCCESS_COLOR" \
                               '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
           else
-              printf -v DESC ":shield: **${{ env.APP_NAME }} Up to Date**\nNo new code changes found for tag: **$CURRENT_TAG**.\nRunning services remain unchanged.\n\n:clock3: **Triggered:** ${TRIGGERED_ET}\n:strawberry: **Pi Runner Started:** ${STARTED_ET} (${QUEUE_STR})\n:checkered_flag: **Finished:** ${FINISHED_ET} (${DURATION_STR})"
+              printf -v DESC ":shield: **${APP_NAME} Up to Date**\nNo new code changes found for tag: **%s**.\nRunning services remain unchanged.\n\n:clock3: **Triggered:** %s\n:strawberry: **Pi Runner Started:** %s (%s)\n:checkered_flag: **Finished:** %s (%s)" \
+                "$CURRENT_TAG" "$TRIGGERED_ET" "$STARTED_ET" "$QUEUE_STR" "$FINISHED_ET" "$DURATION_STR"
               PAYLOAD=$(jq -n --arg title "✅ Check Complete: No Changes" \
                               --arg desc "$DESC" \
                               --arg ts "$TS_ISO" \
-                              --argjson color ${{ env.DISCORD_SKIP_COLOR }} \
+                              --argjson color "$DISCORD_SKIP_COLOR" \
                               '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
           fi
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true
 
       - name: Notify Failure
         if: failure()
@@ -253,6 +297,7 @@ jobs:
           STARTED_ET: ${{ steps.timing.outputs.started_et }}
           TRIGGERED_ET: ${{ steps.timing.outputs.triggered_et }}
           QUEUE_STR: ${{ steps.timing.outputs.queue_str }}
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }}
         run: |
           IFS=$'\t' read -r FINISHED_ET DURATION_STR < <(python3 - "${STARTED_EPOCH:-0}" << 'PY'
           import sys
@@ -271,10 +316,11 @@ jobs:
           PY
           )
           TS_ISO="${STARTED_ISO:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
-          printf -v DESC ":x: **${{ env.APP_NAME }} Deployment Failed**\n**:warning: Error Details:**\nCheck GitHub Actions logs for run #${{ github.run_number }}.\n:wrench: **Action Required:** Manual intervention needed.\n\n:clock3: **Triggered:** ${TRIGGERED_ET}\n:strawberry: **Pi Runner Started:** ${STARTED_ET} (${QUEUE_STR})\n:checkered_flag: **Failed:** ${FINISHED_ET} (${DURATION_STR})"
+          printf -v DESC ":x: **${APP_NAME} Deployment Failed**\n**:warning: Error Details:**\nCheck GitHub Actions logs for run #%s.\n:wrench: **Action Required:** Manual intervention needed.\n\n:clock3: **Triggered:** %s\n:strawberry: **Pi Runner Started:** %s (%s)\n:checkered_flag: **Failed:** %s (%s)" \
+            "${{ github.run_number }}" "$TRIGGERED_ET" "$STARTED_ET" "$QUEUE_STR" "$FINISHED_ET" "$DURATION_STR"
           PAYLOAD=$(jq -n --arg title "🚨 Deployment Alert" \
                           --arg desc "$DESC" \
                           --arg ts "$TS_ISO" \
-                          --argjson color ${{ env.DISCORD_FAIL_COLOR }} \
+                          --argjson color "$DISCORD_FAIL_COLOR" \
                           '{embeds: [{title: $title, description: $desc, color: $color, timestamp: $ts}]}')
-          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" ${{ secrets.DISCORD_WEBHOOK_URL_GITHUB }} || true
+          curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL" || true

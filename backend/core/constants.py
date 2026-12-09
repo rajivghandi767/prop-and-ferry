@@ -2,8 +2,19 @@
 Global Constants for Route Discovery, Graph Stitching, and Caching.
 """
 
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from http import HTTPStatus
+
+
+class TransportFilter(StrEnum):
+    ALL = "all"
+    FERRY = "ferry"
+    FLIGHT = "flight"
+
+
+VALID_TRANSPORT_FILTERS: frozenset[str] = frozenset(TransportFilter)
+DEFAULT_LIST_PAGE_SIZE: int = 50
+MAX_LOCATION_CODE_LENGTH: int = 10
 
 # --- FLIGHT CONFIGURATION (IATA) ---
 TARGETS: list[str] = ["DOM"]
