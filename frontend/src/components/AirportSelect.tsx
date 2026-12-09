@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useId } from "react";
 import type { Location } from "../types";
 import { fetchLocations } from "../utils/api";
 
@@ -15,60 +15,42 @@ export function AirportSelect({
   onChange,
   placeholder,
 }: AirportSelectProps) {
-  const [query, setQuery] = useState(value);
   const [locations, setLocations] = useState<Location[]>([]);
-  const [filtered, setFiltered] = useState<Location[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const inputId = useId();
 
-  // Fetch locations
   useEffect(() => {
-    const controller = new AbortController();
+    let isMounted = true;
 
-    fetchLocations(controller.signal)
+    void fetchLocations()
       .then((data) => {
-        if (Array.isArray(data)) {
+        if (isMounted && Array.isArray(data)) {
           setLocations(data);
         }
       })
       .catch((err: unknown) => {
-        if (err instanceof Error && err.name !== "AbortError") {
+        if (isMounted && import.meta.env.DEV) {
           console.error("Failed to load locations", err);
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  // Sync state
-  useEffect(() => {
-    setQuery(value);
-  }, [value]);
+  const lowerQuery = value.toLowerCase();
+  const filtered =
+    value.length > 0
+      ? locations.filter(
+          (loc) =>
+            (loc.code || "").toLowerCase().includes(lowerQuery) ||
+            (loc.city || "").toLowerCase().includes(lowerQuery) ||
+            (loc.name || "").toLowerCase().includes(lowerQuery),
+        )
+      : [];
 
-  /**
-   * Filter Logic for Airport Selection
-   *
-   * As users type, we filter the fetched locations by code, city, or name.
-   * Internal sub-terminals (ferry ports grouped under a parent island airport code)
-   * are already excluded by the backend `LocationViewSet`, and the backend routing
-   * stitcher automatically expands parent codes into their sub-locations.
-   */
-  useEffect(() => {
-    if (query.length > 0) {
-      const lowerQuery = query.toLowerCase();
-      const results = locations.filter(
-        (loc) =>
-          (loc.code || "").toLowerCase().includes(lowerQuery) ||
-          (loc.city || "").toLowerCase().includes(lowerQuery) ||
-          (loc.name || "").toLowerCase().includes(lowerQuery),
-      );
-      setFiltered(results);
-    } else {
-      setFiltered([]);
-    }
-  }, [query, locations]);
-
-  // Click Outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (
@@ -83,17 +65,14 @@ export function AirportSelect({
   }, []);
 
   const handleSelect = (code: string) => {
-    setQuery(code);
     onChange(code);
     setIsOpen(false);
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Force uppercase immediately for a uniform search experience
     const val = e.target.value.toUpperCase();
-    setQuery(val);
     onChange(val);
-    if (val.length > 0) setIsOpen(true);
+    setIsOpen(val.length > 0);
   };
 
   const getBadgeInfo = (loc: Location) => {
@@ -120,18 +99,24 @@ export function AirportSelect({
 
   return (
     <div className="flex flex-col text-left relative w-full" ref={wrapperRef}>
-      <label className="text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase mb-1">
+      <label
+        htmlFor={inputId}
+        className="text-xs font-semibold text-neutral-600 dark:text-neutral-400 uppercase mb-1"
+      >
         {label}
       </label>
 
-      {/* Styled using new theme tokens */}
       <input
+        id={inputId}
         type="text"
         placeholder={placeholder}
+        autoCorrect="off"
+        autoCapitalize="characters"
+        spellCheck={false}
         className="w-full p-3 rounded-lg bg-bg-light dark:bg-bg-dark text-brand-light dark:text-brand-dark border border-gray-300 dark:border-neutral-700 focus:border-brand-light dark:focus:border-brand-dark focus:ring-1 focus:ring-brand-light dark:focus:ring-brand-dark placeholder:normal-case transition-colors focus:outline-none uppercase"
-        value={query}
+        value={value}
         onChange={handleChange}
-        onFocus={() => query && setIsOpen(true)}
+        onFocus={() => value && setIsOpen(true)}
       />
 
       {isOpen && filtered.length > 0 && (

@@ -61,18 +61,23 @@ class SearchRoutesTests(APITestCase):
             parent=self.par,
         )
 
-        self.carrier_air = Carrier.objects.create(code="WM", name="Winair", carrier_type="airline")
+        self.carrier_air = Carrier.objects.create(
+            code="WM", name="Winair", carrier_type=Carrier.CarrierType.AIR
+        )
         self.carrier_ferry = Carrier.objects.create(code="EXP", name="Express des Iles", carrier_type="ferry")
 
     def test_search_routes_missing_params(self) -> None:
         response = self.client.get('/api/routes/search/')
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, HTTPStatus.BAD_REQUEST)
         self.assertEqual(response.data['error'], 'Missing parameters')
 
     def test_search_routes_with_filter(self) -> None:
         # It should return 404 Location not found if the locations don't exist
         response = self.client.get('/api/routes/search/?origin=JFK&destination=DOM&date=2026-07-01&filter=ferry')
-        self.assertIn(response.status_code, [200, 404, 400])
+        self.assertIn(
+            response.status_code,
+            [HTTPStatus.OK, HTTPStatus.NOT_FOUND, HTTPStatus.BAD_REQUEST],
+        )
 
     def test_available_dates_includes_stitched_flight_to_flight(self) -> None:
         # Leg 1: MIA -> SKB departing 11:00, arriving 14:00 on 2026-09-18
@@ -110,7 +115,7 @@ class SearchRoutesTests(APITestCase):
         )
 
         response = self.client.get('/api/routes/available-dates/?origin=MIA&destination=DOM')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("2026-09-18", response.data.get("available_dates", []))
 
     def test_available_dates_excludes_invalid_connection_gap(self) -> None:
@@ -149,7 +154,7 @@ class SearchRoutesTests(APITestCase):
         )
 
         response = self.client.get('/api/routes/available-dates/?origin=MIA&destination=DOM')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertNotIn("2026-09-18", response.data.get("available_dates", []))
 
     def test_available_dates_includes_flight_to_ferry(self) -> None:
@@ -188,7 +193,7 @@ class SearchRoutesTests(APITestCase):
         )
 
         response = self.client.get('/api/routes/available-dates/?origin=MIA&destination=DOM')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("2026-09-19", response.data.get("available_dates", []))
 
     def test_search_assembles_ferry_to_flight_connection(self) -> None:
@@ -228,7 +233,7 @@ class SearchRoutesTests(APITestCase):
 
         # Search DOM to PAR on 2026-09-20
         response = self.client.get('/api/routes/search/?origin=DOM&destination=PAR&date=2026-09-20')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         results = response.data.get("results", [])
         self.assertTrue(len(results) > 0)
         itinerary = results[0]
@@ -259,7 +264,7 @@ class SearchRoutesTests(APITestCase):
         )
 
         response = self.client.get('/api/routes/search/?origin=MIA&destination=DOM&date=2026-09-25')
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertEqual(len(response.data.get("results", [])), 1)
         itinerary = response.data["results"][0]
         self.assertTrue(itinerary.get("is_sold_out"))
@@ -268,7 +273,7 @@ class SearchRoutesTests(APITestCase):
 
     def test_locations_excludes_child_ferry_terminals(self) -> None:
         response = self.client.get("/api/locations/")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         codes = {loc["code"] for loc in response.data}
         self.assertIn("DOM", codes)
         self.assertIn("PTP", codes)
@@ -279,7 +284,7 @@ class SearchRoutesTests(APITestCase):
 
     def test_reports_endpoint_is_post_only_and_read_only_fields_protected(self) -> None:
         get_res = self.client.get("/api/reports/")
-        self.assertEqual(get_res.status_code, 405)
+        self.assertEqual(get_res.status_code, HTTPStatus.METHOD_NOT_ALLOWED)
 
         with patch.object(ReportedIssue, "send_notifications") as mock_notify:
             post_res = self.client.post(
@@ -291,7 +296,7 @@ class SearchRoutesTests(APITestCase):
                 },
                 format="json",
             )
-            self.assertEqual(post_res.status_code, 201)
+            self.assertEqual(post_res.status_code, HTTPStatus.CREATED)
             mock_notify.assert_called_once()
             issue = ReportedIssue.objects.get(pk=post_res.data["id"])
             self.assertFalse(issue.resolved)
@@ -309,7 +314,7 @@ class SearchRoutesTests(APITestCase):
 
     def test_search_routes_without_date_auto_resolves_date(self) -> None:
         response = self.client.get("/api/routes/search/?origin=MIA&destination=DOM")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("found_date", response.data)
         self.assertIn("available_dates", response.data)
         self.assertIn("window_start", response.data)
@@ -356,7 +361,7 @@ class FetchDuffelRoutesTests(TestCase):
         self, mock_post: MagicMock, mock_sleep: MagicMock
     ) -> None:
         mock_response = MagicMock()
-        mock_response.status_code = 200
+        mock_response.status_code = HTTPStatus.OK
         mock_response.json.return_value = {"data": {"offers": []}}
         mock_post.return_value = mock_response
 
@@ -372,7 +377,7 @@ class FetchDuffelRoutesTests(TestCase):
         self, mock_post: MagicMock, mock_sleep: MagicMock
     ) -> None:
         mock_response = MagicMock()
-        mock_response.status_code = 200
+        mock_response.status_code = HTTPStatus.OK
         mock_response.json.return_value = self.sample_offer_payload
         mock_post.return_value = mock_response
 
@@ -403,11 +408,11 @@ class FetchDuffelRoutesTests(TestCase):
         self, mock_post: MagicMock, mock_sleep: MagicMock
     ) -> None:
         mock_429 = MagicMock()
-        mock_429.status_code = 429
+        mock_429.status_code = HTTPStatus.TOO_MANY_REQUESTS
         mock_429.headers = {"Retry-After": "2"}
 
         mock_200 = MagicMock()
-        mock_200.status_code = 200
+        mock_200.status_code = HTTPStatus.OK
         mock_200.json.return_value = self.sample_offer_payload
 
         mock_post.side_effect = [mock_429, mock_200]
@@ -427,7 +432,7 @@ class FetchDuffelRoutesTests(TestCase):
         self, mock_post: MagicMock, mock_sleep: MagicMock
     ) -> None:
         mock_429 = MagicMock()
-        mock_429.status_code = 429
+        mock_429.status_code = HTTPStatus.TOO_MANY_REQUESTS
         mock_429.headers = {}
         mock_post.return_value = mock_429
 
@@ -540,7 +545,7 @@ class FetchDuffelRoutesTests(TestCase):
 
         # Duffel returns 200 with 0 offers (sold out)
         mock_res = MagicMock()
-        mock_res.status_code = 200
+        mock_res.status_code = HTTPStatus.OK
         mock_res.json.return_value = {"data": {"offers": []}}
         mock_post.return_value = mock_res
 

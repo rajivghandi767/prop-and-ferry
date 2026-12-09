@@ -8,7 +8,7 @@ import re
 import time
 from typing import Any, Mapping
 
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.utils import timezone as django_timezone
 import requests
 
@@ -137,7 +137,7 @@ class Command(BaseCommand):
 
         time.sleep(DUFFEL_PACING_DELAY_SECONDS)
 
-    def add_arguments(self, parser: Any) -> None:
+    def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(
             "--days",
             type=int,
@@ -175,7 +175,7 @@ class Command(BaseCommand):
             "Content-Type": "application/json",
         }
 
-    def parse_duration(self, iso_str: Any) -> int:
+    def parse_duration(self, iso_str: str | None) -> int:
         if not iso_str:
             return 0
         hours = int(match.group(1)) if (match := re.search(r"(\d+)H", iso_str)) else 0
@@ -408,7 +408,7 @@ class Command(BaseCommand):
             code=carrier_code,
             defaults={
                 "name": op_carrier.get("name", f"Airline {carrier_code}"),
-                "carrier_type": "AIR",
+                "carrier_type": Carrier.CarrierType.AIR,
             },
         )
         loc_dep, _ = Location.objects.get_or_create(

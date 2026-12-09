@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 from django.conf import settings
 from django.core.management import call_command
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from core.constants import DISCORD_TIMEOUT_SECONDS
 
@@ -230,7 +230,7 @@ def execute_pipeline_once(
 class Command(BaseCommand):
     help = "Runs the in-app Wed/Sun 02:30 AM America/New_York ETL scheduler."
 
-    def add_arguments(self, parser: Any) -> None:
+    def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(
             "--once",
             action="store_true",

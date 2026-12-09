@@ -93,14 +93,14 @@ class Command(BaseCommand):
         for port_code, data in terminals.items():
             parent_loc, _ = Location.objects.get_or_create(
                 code=data["parent"],
-                defaults={"name": f"{data['parent']} Airport", "location_type": "APT"},
+                defaults={"name": f"{data['parent']} Airport", "location_type": Location.LocationType.APT},
             )
             port_loc, _ = Location.objects.get_or_create(
                 code=port_code,
                 defaults={
                     "name": data["name"],
                     "city": data["city"],
-                    "location_type": "PRT",
+                    "location_type": Location.LocationType.PRT,
                 },
             )
 
@@ -267,7 +267,7 @@ class Command(BaseCommand):
             code="LXI",
             defaults={
                 "name": "L'Express des Iles",
-                "carrier_type": "SEA",
+                "carrier_type": Carrier.CarrierType.SEA,
                 "website": "https://www.frs-express.com",
             },
         )
@@ -341,7 +341,7 @@ class Command(BaseCommand):
                         header_div = soup.find(string=re.compile("DATE DEPART"))
                         if (
                             header_div
-                            and self.parse_french_date(header_div) == target_date
+                            and self.parse_french_date(str(header_div)) == target_date
                         ):
                             is_current_page = True
 
@@ -413,7 +413,9 @@ class Command(BaseCommand):
                 self.style.WARNING("⚠️ No sailings found. Database was left untouched.")
             )
 
-    def parse_daily_schedule(self, soup: Any, route_obj: Any, date_obj: Any, price_text: str) -> None:
+    def parse_daily_schedule(
+        self, soup: BeautifulSoup, route_obj: Route, date_obj: date, price_text: str
+    ) -> None:
         """
         Parses the daily ferry schedule from the BeautifulSoup DOM.
         
@@ -461,7 +463,9 @@ class Command(BaseCommand):
         except Exception as e:
             logger.error(f"Parse Error on {date_obj}: {e}")
 
-    def fallback_parse_times(self, soup: Any, route_obj: Any, date_obj: Any, price_text: str) -> None:
+    def fallback_parse_times(
+        self, soup: BeautifulSoup, route_obj: Route, date_obj: date, price_text: str
+    ) -> None:
         times = soup.find_all("time")
         for i in range(0, len(times), 2):
             if i + 1 < len(times):
@@ -476,7 +480,7 @@ class Command(BaseCommand):
                     )
                 )
 
-    def parse_french_date(self, date_str: Any) -> Optional[date]:
+    def parse_french_date(self, date_str: str | None) -> Optional[date]:
         if not date_str:
             return None
         try:

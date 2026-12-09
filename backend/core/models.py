@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import requests
 from django.conf import settings
 from django.db import models
@@ -10,6 +11,8 @@ from .constants import (
     DISCORD_TIMEOUT_SECONDS,
     MAX_ISSUE_NOTE_LENGTH,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class Carrier(models.Model):
@@ -221,6 +224,6 @@ class ReportedIssue(models.Model):
                 }
                 requests.post(webhook_url, json=payload, timeout=DISCORD_TIMEOUT_SECONDS)
                 return True
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to send Discord issue notification: %s", exc)
         return False
