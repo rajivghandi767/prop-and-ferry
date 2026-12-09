@@ -108,10 +108,3 @@ USE_TZ = True
 # DEFAULT PRIMARY KEY FIELD TYPE
 # ============================================================================
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-
-# # ============================================================================
-# # STATICFILES FINDERS & DIRS
-# # ============================================================================
-# STATICFILES_DIRS = [
-#     BASE_DIR / "static",  # To find custom static files
-# ]
