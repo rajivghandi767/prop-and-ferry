@@ -2,6 +2,9 @@
 Global Constants for Route Discovery, Graph Stitching, and Caching.
 """
 
+from enum import IntEnum
+from http import HTTPStatus
+
 # --- FLIGHT CONFIGURATION (IATA) ---
 TARGETS: list[str] = ["DOM"]
 REGIONAL_HUBS: list[str] = [
@@ -70,6 +73,40 @@ CACHE_TTL_REFERENCE: int = 3600  # 1 hour for locations and carriers
 CACHE_TTL_AVAILABLE_DATES: int = 900  # 15 minutes for available dates
 CACHE_TTL_SEARCH: int = 300  # 5 minutes for route search results
 
+# --- HTTP STATUS SETS ---
+class CloudflareHTTPStatus(IntEnum):
+    """Cloudflare-specific 52x origin error codes outside stdlib http.HTTPStatus."""
+
+    UNKNOWN_ERROR = 520
+    WEB_SERVER_IS_DOWN = 521
+    CONNECTION_TIMED_OUT = 522
+    ORIGIN_IS_UNREACHABLE = 523
+    TIMEOUT_OCCURRED = 524
+    SSL_HANDSHAKE_FAILED = 525
+    INVALID_SSL_CERTIFICATE = 526
+
+
+DUFFEL_SUCCESS_HTTP_STATUSES: frozenset[int] = frozenset(
+    {
+        HTTPStatus.OK,
+        HTTPStatus.CREATED,
+    }
+)
+TRANSIENT_SERVER_HTTP_STATUSES: frozenset[int] = frozenset(
+    {
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        HTTPStatus.BAD_GATEWAY,
+        HTTPStatus.SERVICE_UNAVAILABLE,
+        HTTPStatus.GATEWAY_TIMEOUT,
+    }
+)
+CLOUDFLARE_TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset(CloudflareHTTPStatus)
+FERRY_RETRYABLE_HTTP_STATUSES: frozenset[int] = (
+    frozenset({HTTPStatus.TOO_MANY_REQUESTS})
+    | TRANSIENT_SERVER_HTTP_STATUSES
+    | CLOUDFLARE_TRANSIENT_HTTP_STATUSES
+)
+
 # --- SCRAPER & DOMAIN DEFAULTS ---
 DEFAULT_FERRY_DURATION_MINS: int = 120
 DEFAULT_CURRENCY: str = "USD"
@@ -77,5 +114,17 @@ SOLD_OUT_LABEL: str = "Sold Out"
 DUFFEL_DEFAULT_SEATS: int = 9
 DUFFEL_PACING_DELAY_SECONDS: float = 0.5
 DUFFEL_REQUEST_TIMEOUT_SECONDS: int = 30
+DUFFEL_MAX_RETRIES: int = 3
+DUFFEL_BASE_BACKOFF_SECONDS: float = 1.5
+DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS: float = 120.0
+DUFFEL_RESET_BUFFER_SECONDS: float = 1.0
+UNIX_EPOCH_THRESHOLD_SECONDS: float = 1_000_000_000.0
+FERRY_REQUEST_TIMEOUT_SECONDS: int = 20
+FERRY_MAX_RETRIES: int = 3
+FERRY_BASE_BACKOFF_SECONDS: float = 2.0
+FERRY_MAX_BACKOFF_SECONDS: float = 30.0
+FERRY_PACING_DELAY_SECONDS: float = 0.5
+FERRY_SUBREQUEST_DELAY_SECONDS: float = 1.0
+FERRY_ERROR_SNIPPET_LENGTH: int = 200
 DISCORD_TIMEOUT_SECONDS: int = 5
 MAX_ISSUE_NOTE_LENGTH: int = 1000

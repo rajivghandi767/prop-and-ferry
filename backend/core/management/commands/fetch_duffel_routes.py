@@ -1,21 +1,31 @@
-import os
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from http import HTTPStatus
 import logging
+import os
+import random
 import re
 import time
-import random
-import requests
-from typing import Any
-from datetime import date, datetime, timedelta
+from typing import Any, Mapping
 
 from django.core.management.base import BaseCommand, CommandError
+import requests
+
 from core.constants import (
     DEFAULT_CURRENCY,
+    DUFFEL_BASE_BACKOFF_SECONDS,
     DUFFEL_DEFAULT_SEATS,
+    DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+    DUFFEL_MAX_RETRIES,
     DUFFEL_PACING_DELAY_SECONDS,
     DUFFEL_REQUEST_TIMEOUT_SECONDS,
+    DUFFEL_RESET_BUFFER_SECONDS,
+    DUFFEL_SUCCESS_HTTP_STATUSES,
     SOLD_OUT_LABEL,
+    TRANSIENT_SERVER_HTTP_STATUSES,
+    UNIX_EPOCH_THRESHOLD_SECONDS,
 )
-from core.models import Location, Route, Carrier, FlightInstance
+from core.models import Carrier, FlightInstance, Location, Route
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +33,108 @@ logger = logging.getLogger(__name__)
 class Command(BaseCommand):
     help = "Fetches strictly DOM-centric flight routes via Duffel API for a bi-weekly 7-day rolling window."
     api_calls = 0
+    failed_requests = 0
+
+    @staticmethod
+    def _get_header(headers: Mapping[str, str], target_name: str) -> str | None:
+        target_lower = target_name.lower()
+        for key, value in headers.items():
+            if (
+                isinstance(key, str)
+                and isinstance(value, str)
+                and key.lower() == target_lower
+            ):
+                return value
+        return None
+
+    @classmethod
+    def _parse_rate_limit_wait(
+        cls,
+        headers: Mapping[str, str],
+        now: datetime | None = None,
+    ) -> float | None:
+        """
+        Compute seconds to wait from `Retry-After` or Duffel's `ratelimit-reset` header.
+
+        Supports:
+        - Numeric relative seconds in `Retry-After` (exact value, capped)
+        - RFC 2616 / RFC 2822 HTTP-date strings (e.g. `Wed, 09 Dec 2026 07:32:00 GMT`)
+        - Numeric Unix epoch timestamps or delta seconds in `ratelimit-reset`
+        """
+        now_utc = now or datetime.now(timezone.utc)
+
+        retry_after = cls._get_header(headers, "Retry-After")
+        if retry_after:
+            raw = retry_after.strip()
+            try:
+                seconds = float(raw)
+                if seconds >= 0:
+                    return min(seconds, DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS)
+            except ValueError:
+                pass
+            try:
+                reset_dt = parsedate_to_datetime(raw)
+                if reset_dt.tzinfo is None:
+                    reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+                delta = max(0.0, (reset_dt - now_utc).total_seconds())
+                return min(
+                    delta + DUFFEL_RESET_BUFFER_SECONDS,
+                    DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+                )
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+        ratelimit_reset = cls._get_header(headers, "ratelimit-reset")
+        if ratelimit_reset:
+            raw = ratelimit_reset.strip()
+            try:
+                numeric_val = float(raw)
+                if numeric_val > UNIX_EPOCH_THRESHOLD_SECONDS:
+                    delta = max(0.0, numeric_val - now_utc.timestamp())
+                    return min(
+                        delta + DUFFEL_RESET_BUFFER_SECONDS,
+                        DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+                    )
+                if numeric_val >= 0:
+                    return min(
+                        numeric_val + DUFFEL_RESET_BUFFER_SECONDS,
+                        DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+                    )
+            except ValueError:
+                pass
+            try:
+                reset_dt = parsedate_to_datetime(raw)
+                if reset_dt.tzinfo is None:
+                    reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+                delta = max(0.0, (reset_dt - now_utc).total_seconds())
+                return min(
+                    delta + DUFFEL_RESET_BUFFER_SECONDS,
+                    DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+                )
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+        return None
+
+    def _pace_after_response(self, headers: Mapping[str, str]) -> None:
+        """Sleep baseline pacing delay, or wait for window reset when quota hits zero."""
+        remaining_raw = self._get_header(headers, "ratelimit-remaining")
+        if remaining_raw is not None:
+            try:
+                remaining = int(remaining_raw.strip())
+            except ValueError:
+                remaining = -1
+            if remaining == 0:
+                reset_wait = self._parse_rate_limit_wait(headers)
+                if reset_wait is not None and reset_wait > DUFFEL_PACING_DELAY_SECONDS:
+                    logger.info(
+                        "Duffel ratelimit-remaining reached 0; proactively waiting %.1fs until window reset...",
+                        reset_wait,
+                    )
+                    time.sleep(reset_wait)
+                    return
+
+        time.sleep(DUFFEL_PACING_DELAY_SECONDS)
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument(
@@ -70,7 +182,11 @@ class Command(BaseCommand):
         return (hours * 60) + minutes
 
     def fetch_and_save(
-        self, origin: str, dest: str, date_str: str, max_retries: int = 3
+        self,
+        origin: str,
+        dest: str,
+        date_str: str,
+        max_retries: int = DUFFEL_MAX_RETRIES,
     ) -> bool:
         target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
         self.stdout.write(
@@ -90,6 +206,7 @@ class Command(BaseCommand):
         }
 
         response_data: dict[str, Any] = {}
+        response_headers: Mapping[str, str] = {}
         success = False
 
         for attempt in range(max_retries + 1):
@@ -100,43 +217,113 @@ class Command(BaseCommand):
                     headers=self.get_duffel_headers(),
                     timeout=DUFFEL_REQUEST_TIMEOUT_SECONDS,
                 )
-                if res.status_code == 429:
+                if res.status_code == HTTPStatus.TOO_MANY_REQUESTS:
                     if attempt < max_retries:
-                        retry_after = res.headers.get("Retry-After")
+                        parsed_wait = self._parse_rate_limit_wait(res.headers)
                         wait_time = (
-                            float(retry_after)
-                            if retry_after and retry_after.isdigit()
-                            else (1.5 * (2**attempt)) + random.uniform(0.1, 0.5)
+                            parsed_wait
+                            if parsed_wait is not None
+                            else (DUFFEL_BASE_BACKOFF_SECONDS * (2**attempt))
+                            + random.uniform(0.1, 0.5)
                         )
                         logger.warning(
-                            f"HTTP 429 Rate limited for {origin}->{dest}. Waiting {wait_time:.1f}s (attempt {attempt + 1}/{max_retries})..."
+                            "HTTP %d Rate limited for %s->%s. Waiting %.1fs (attempt %d/%d)...",
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            origin,
+                            dest,
+                            wait_time,
+                            attempt + 1,
+                            max_retries,
                         )
                         time.sleep(wait_time)
                         continue
-                    else:
-                        logger.error(
-                            f"Exceeded max retries ({max_retries}) for {origin}->{dest} on {date_str} due to rate limiting (HTTP 429)."
-                        )
-                        return False
-
-                if res.status_code not in (200, 201):
+                    self.failed_requests += 1
                     logger.error(
-                        f"Duffel request failed with status {res.status_code}: {res.text}"
+                        "Exceeded max retries (%d) for %s->%s on %s due to rate limiting (HTTP %d).",
+                        max_retries,
+                        origin,
+                        dest,
+                        date_str,
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                    )
+                    return False
+
+                if res.status_code in TRANSIENT_SERVER_HTTP_STATUSES:
+                    if attempt < max_retries:
+                        wait_time = (
+                            DUFFEL_BASE_BACKOFF_SECONDS * (2**attempt)
+                        ) + random.uniform(0.1, 0.5)
+                        logger.warning(
+                            "Duffel transient HTTP %d for %s->%s on %s. Retrying in %.1fs (attempt %d/%d)...",
+                            res.status_code,
+                            origin,
+                            dest,
+                            date_str,
+                            wait_time,
+                            attempt + 1,
+                            max_retries,
+                        )
+                        time.sleep(wait_time)
+                        continue
+                    self.failed_requests += 1
+                    logger.error(
+                        "Duffel request failed after %d retries with status %d: %s",
+                        max_retries,
+                        res.status_code,
+                        res.text,
+                    )
+                    return False
+
+                if res.status_code not in DUFFEL_SUCCESS_HTTP_STATUSES:
+                    self.failed_requests += 1
+                    logger.error(
+                        "Duffel request failed with status %d: %s",
+                        res.status_code,
+                        res.text,
                     )
                     return False
 
                 response_data = res.json().get("data", {})
+                response_headers = res.headers
                 success = True
                 break
+            except requests.RequestException as e:
+                if attempt < max_retries:
+                    wait_time = (
+                        DUFFEL_BASE_BACKOFF_SECONDS * (2**attempt)
+                    ) + random.uniform(0.1, 0.5)
+                    logger.warning(
+                        "Duffel request error for %s->%s on %s (%s). Retrying in %.1fs (attempt %d/%d)...",
+                        origin,
+                        dest,
+                        date_str,
+                        e,
+                        wait_time,
+                        attempt + 1,
+                        max_retries,
+                    )
+                    time.sleep(wait_time)
+                    continue
+                self.failed_requests += 1
+                logger.error(
+                    "Duffel request failed after %d retries for %s->%s on %s: %s",
+                    max_retries,
+                    origin,
+                    dest,
+                    date_str,
+                    e,
+                )
+                return False
             except Exception as e:
-                logger.error(f"Request failed: {e}")
+                self.failed_requests += 1
+                logger.error("Request failed: %s", e)
                 return False
 
         if not success:
             return False
 
-        # Guaranteed baseline pacing delay across all queries (both empty and populated)
-        time.sleep(DUFFEL_PACING_DELAY_SECONDS)
+        # Guaranteed baseline pacing delay, or proactive window-reset wait when quota hits zero
+        self._pace_after_response(response_headers)
 
         offers = response_data.get("offers", [])
 
@@ -270,6 +457,8 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **kwargs: Any) -> None:
         self.stdout.write("✈️  Initializing Global Micro-Network Duffel Scraper...")
+        self.api_calls = 0
+        self.failed_requests = 0
 
         if not os.getenv("DUFFEL_ACCESS_TOKEN"):
             self.stdout.write(
@@ -331,6 +520,13 @@ class Command(BaseCommand):
                     self.fetch_and_save(gateway, hub, date_str)
                     if gateway in ("PAR", "LON"):
                         self.fetch_and_save(hub, gateway, date_str)
+
+        if self.failed_requests > 0:
+            logger.warning(
+                "Duffel scrape completed with %d failed request(s) out of %d API calls.",
+                self.failed_requests,
+                self.api_calls,
+            )
 
         self.stdout.write(
             self.style.SUCCESS(

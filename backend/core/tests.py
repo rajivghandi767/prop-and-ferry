@@ -1,5 +1,7 @@
-from unittest.mock import patch, MagicMock
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from email.utils import format_datetime
+from http import HTTPStatus
+from unittest.mock import MagicMock, patch
 import requests
 from django.core.cache import cache
 from django.core.management import call_command
@@ -8,6 +10,12 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
+from core.constants import (
+    CloudflareHTTPStatus,
+    DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+    DUFFEL_RESET_BUFFER_SECONDS,
+    FERRY_RETRYABLE_HTTP_STATUSES,
+)
 from core.management.commands.fetch_duffel_routes import Command as FetchDuffelCommand
 from core.management.commands.run_scheduler import (
     _USEasternTZ,
@@ -15,6 +23,7 @@ from core.management.commands.run_scheduler import (
     execute_pipeline_once,
     post_discord_alert,
 )
+from core.management.commands.scrape_ferries import Command as ScrapeFerriesCommand
 from core.models import FlightInstance, Route, Carrier, Location, Sailing, ReportedIssue
 from core.views import get_sliding_window
 
@@ -544,6 +553,329 @@ class FetchDuffelRoutesTests(TestCase):
         self.assertEqual(instance.available_seats, 0)
         self.assertIsNone(instance.price_amount)
         self.assertEqual(instance.cabin_class, "Sold Out")
+
+    def test_parse_rate_limit_wait_supports_http_date_epoch_and_clamping(self) -> None:
+        now = datetime(2026, 12, 9, 7, 31, 30, tzinfo=timezone.utc)
+        reset_30s = format_datetime(now + timedelta(seconds=30), usegmt=True)
+        self.assertEqual(
+            self.cmd._parse_rate_limit_wait({"ratelimit-reset": reset_30s}, now=now),
+            30.0 + DUFFEL_RESET_BUFFER_SECONDS,
+        )
+
+        # Extreme future reset date should be clamped to DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS
+        far_future = format_datetime(now + timedelta(minutes=10), usegmt=True)
+        self.assertEqual(
+            self.cmd._parse_rate_limit_wait({"ratelimit-reset": far_future}, now=now),
+            DUFFEL_MAX_RATE_LIMIT_WAIT_SECONDS,
+        )
+
+        # Epoch timestamp fallback
+        epoch_str = str(int((now + timedelta(seconds=20)).timestamp()))
+        self.assertAlmostEqual(
+            self.cmd._parse_rate_limit_wait({"ratelimit-reset": epoch_str}, now=now) or 0.0,
+            20.0 + DUFFEL_RESET_BUFFER_SECONDS,
+            places=2,
+        )
+
+        # Malformed header returns None
+        self.assertIsNone(
+            self.cmd._parse_rate_limit_wait({"ratelimit-reset": "not-a-date"}, now=now)
+        )
+
+    @patch("core.management.commands.fetch_duffel_routes.time.sleep")
+    @patch("core.management.commands.fetch_duffel_routes.requests.post")
+    def test_fetch_and_save_rate_limited_honors_ratelimit_reset_header(
+        self, mock_post: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        reset_http_date = format_datetime(
+            datetime.now(timezone.utc) + timedelta(seconds=25), usegmt=True
+        )
+        mock_429 = MagicMock()
+        mock_429.status_code = HTTPStatus.TOO_MANY_REQUESTS
+        mock_429.headers = {"ratelimit-reset": reset_http_date}
+
+        mock_200 = MagicMock()
+        mock_200.status_code = HTTPStatus.OK
+        mock_200.headers = {"ratelimit-remaining": "59"}
+        mock_200.json.return_value = self.sample_offer_payload
+
+        mock_post.side_effect = [mock_429, mock_200]
+
+        result = self.cmd.fetch_and_save("ANU", "DOM", "2026-09-20")
+        self.assertTrue(result)
+        self.assertEqual(mock_post.call_count, 2)
+        first_sleep = mock_sleep.call_args_list[0].args[0]
+        self.assertGreaterEqual(first_sleep, 20.0)
+        self.assertLessEqual(first_sleep, 30.0)
+
+    @patch("core.management.commands.fetch_duffel_routes.time.sleep")
+    @patch("core.management.commands.fetch_duffel_routes.requests.post")
+    def test_fetch_and_save_proactively_waits_when_ratelimit_remaining_zero(
+        self, mock_post: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        reset_http_date = format_datetime(
+            datetime.now(timezone.utc) + timedelta(seconds=18), usegmt=True
+        )
+        mock_200 = MagicMock()
+        mock_200.status_code = HTTPStatus.OK
+        mock_200.headers = {
+            "ratelimit-remaining": "0",
+            "ratelimit-reset": reset_http_date,
+        }
+        mock_200.json.return_value = self.sample_offer_payload
+        mock_post.return_value = mock_200
+
+        result = self.cmd.fetch_and_save("ANU", "DOM", "2026-09-20")
+        self.assertTrue(result)
+        mock_sleep.assert_called_once()
+        sleep_arg = mock_sleep.call_args.args[0]
+        self.assertGreaterEqual(sleep_arg, 15.0)
+        self.assertLessEqual(sleep_arg, 22.0)
+
+    @patch("core.management.commands.fetch_duffel_routes.time.sleep")
+    @patch("core.management.commands.fetch_duffel_routes.requests.post")
+    def test_fetch_and_save_retries_transient_server_error_and_recovers(
+        self, mock_post: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        mock_503 = MagicMock()
+        mock_503.status_code = HTTPStatus.SERVICE_UNAVAILABLE
+        mock_503.text = "Service temporarily unavailable"
+        mock_503.headers = {}
+
+        mock_200 = MagicMock()
+        mock_200.status_code = HTTPStatus.OK
+        mock_200.headers = {}
+        mock_200.json.return_value = self.sample_offer_payload
+
+        mock_post.side_effect = [mock_503, mock_200]
+
+        result = self.cmd.fetch_and_save("ANU", "DOM", "2026-09-20")
+        self.assertTrue(result)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(self.cmd.failed_requests, 0)
+
+    @patch("core.management.commands.fetch_duffel_routes.time.sleep")
+    @patch("core.management.commands.fetch_duffel_routes.requests.post")
+    def test_fetch_and_save_retries_request_exception_and_recovers(
+        self, mock_post: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        mock_200 = MagicMock()
+        mock_200.status_code = HTTPStatus.OK
+        mock_200.headers = {}
+        mock_200.json.return_value = self.sample_offer_payload
+
+        mock_post.side_effect = [requests.Timeout("read timed out"), mock_200]
+
+        result = self.cmd.fetch_and_save("ANU", "DOM", "2026-09-20")
+        self.assertTrue(result)
+        self.assertEqual(mock_post.call_count, 2)
+
+
+class ScrapeFerriesTests(TestCase):
+    def setUp(self) -> None:
+        self.cmd = ScrapeFerriesCommand()
+
+    @staticmethod
+    def _build_schedule_html(
+        *,
+        header_date_label: str,
+        buttons: list[tuple[str, str]],
+        dep: str = "08:00",
+        arr: str = "10:15",
+    ) -> bytes:
+        btn_html = "".join(
+            f"<button><p>{day_label}</p><p>à partir de</p><p>{price}</p></button>"
+            for day_label, price in buttons
+        )
+        html = f"""
+        <html><body>
+            <div>DATE DEPART : {header_date_label}</div>
+            {btn_html}
+            <div class="trip">
+                <time>{dep}</time>
+                <time>{arr}</time>
+                <span>Durée du voyage : 2h15</span>
+            </div>
+        </body></html>
+        """
+        return html.encode("utf-8")
+
+    def test_retryable_status_set_uses_named_http_and_cloudflare_codes(self) -> None:
+        self.assertIn(HTTPStatus.TOO_MANY_REQUESTS, FERRY_RETRYABLE_HTTP_STATUSES)
+        self.assertIn(HTTPStatus.SERVICE_UNAVAILABLE, FERRY_RETRYABLE_HTTP_STATUSES)
+        self.assertIn(
+            CloudflareHTTPStatus.CONNECTION_TIMED_OUT, FERRY_RETRYABLE_HTTP_STATUSES
+        )
+        self.assertNotIn(HTTPStatus.FORBIDDEN, FERRY_RETRYABLE_HTTP_STATUSES)
+        self.assertNotIn(HTTPStatus.NOT_FOUND, FERRY_RETRYABLE_HTTP_STATUSES)
+
+    @patch("core.management.commands.scrape_ferries.time.sleep")
+    def test_fetch_page_retries_transient_http_and_cloudflare_errors(
+        self, mock_sleep: MagicMock
+    ) -> None:
+        resp_503 = MagicMock()
+        resp_503.status_code = HTTPStatus.SERVICE_UNAVAILABLE
+        resp_503.headers = {}
+        resp_503.text = "Maintenance window"
+
+        resp_522 = MagicMock()
+        resp_522.status_code = CloudflareHTTPStatus.CONNECTION_TIMED_OUT
+        resp_522.headers = {}
+        resp_522.text = "Origin timed out"
+
+        resp_200 = MagicMock()
+        resp_200.status_code = HTTPStatus.OK
+        resp_200.headers = {}
+        resp_200.content = b"<html>ok</html>"
+
+        session = MagicMock()
+        session.get.side_effect = [resp_503, resp_522, resp_200]
+
+        with self.assertLogs(
+            "core.management.commands.scrape_ferries", level="WARNING"
+        ) as logs:
+            resp, err = self.cmd.fetch_page(
+                session, "https://example.test/", {}, context="GPPTP->DMROS (10/12/2026)"
+            )
+
+        self.assertIs(resp, resp_200)
+        self.assertIsNone(err)
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        joined = "\n".join(logs.output)
+        self.assertIn(f"HTTP {HTTPStatus.SERVICE_UNAVAILABLE}", joined)
+        self.assertIn(f"HTTP {CloudflareHTTPStatus.CONNECTION_TIMED_OUT}", joined)
+
+    @patch("core.management.commands.scrape_ferries.time.sleep")
+    def test_fetch_page_respects_retry_after_header(
+        self, mock_sleep: MagicMock
+    ) -> None:
+        resp_429 = MagicMock()
+        resp_429.status_code = HTTPStatus.TOO_MANY_REQUESTS
+        resp_429.headers = {"Retry-After": "4"}
+        resp_429.text = "Slow down"
+
+        resp_200 = MagicMock()
+        resp_200.status_code = HTTPStatus.OK
+        resp_200.headers = {}
+
+        session = MagicMock()
+        session.get.side_effect = [resp_429, resp_200]
+
+        resp, err = self.cmd.fetch_page(
+            session, "https://example.test/", {}, context="GPPTP->DMROS"
+        )
+        self.assertIs(resp, resp_200)
+        self.assertIsNone(err)
+        mock_sleep.assert_called_once_with(4.0)
+
+    @patch("core.management.commands.scrape_ferries.time.sleep")
+    def test_fetch_page_fails_fast_on_non_retryable_status(
+        self, mock_sleep: MagicMock
+    ) -> None:
+        resp_403 = MagicMock()
+        resp_403.status_code = HTTPStatus.FORBIDDEN
+        resp_403.headers = {}
+        resp_403.text = "Access denied by WAF"
+
+        session = MagicMock()
+        session.get.return_value = resp_403
+
+        with self.assertLogs(
+            "core.management.commands.scrape_ferries", level="ERROR"
+        ) as logs:
+            resp, err = self.cmd.fetch_page(
+                session, "https://example.test/", {}, context="GPPTP->DMROS"
+            )
+
+        self.assertIsNone(resp)
+        self.assertEqual(err, f"HTTP {HTTPStatus.FORBIDDEN}")
+        self.assertEqual(session.get.call_count, 1)
+        mock_sleep.assert_not_called()
+        self.assertIn("Access denied by WAF", "\n".join(logs.output))
+
+    @patch("core.management.commands.scrape_ferries.time.sleep")
+    @patch("core.management.commands.scrape_ferries.requests.Session")
+    def test_handle_all_requests_fail_reports_status_and_preserves_existing_sailings(
+        self, mock_session_cls: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        self.cmd.bootstrap_locations()
+        carrier = Carrier.objects.create(code="LXI", name="L'Express des Iles", carrier_type="SEA")
+        route = Route.objects.create(
+            origin=Location.objects.get(code="GPPTP"),
+            destination=Location.objects.get(code="DMROS"),
+            carrier=carrier,
+            is_active=True,
+        )
+        Sailing.objects.create(
+            route=route,
+            date=date(2026, 12, 10),
+            departure_time=time(8, 0),
+            arrival_time=time(10, 15),
+            price_text="69,00 €",
+        )
+
+        resp_503 = MagicMock()
+        resp_503.status_code = HTTPStatus.SERVICE_UNAVAILABLE
+        resp_503.headers = {}
+        resp_503.text = "Origin down"
+
+        mock_session = MagicMock()
+        mock_session.get.return_value = resp_503
+        mock_session_cls.return_value = mock_session
+
+        with self.assertRaises(CommandError) as ctx:
+            self.cmd.handle()
+
+        self.assertIn(f"HTTP {HTTPStatus.SERVICE_UNAVAILABLE}", str(ctx.exception))
+        # Existing database records must remain untouched
+        self.assertEqual(Sailing.objects.count(), 1)
+
+    @patch("core.management.commands.scrape_ferries.time.sleep")
+    @patch("core.management.commands.scrape_ferries.requests.Session")
+    def test_handle_skips_failed_subrequest_without_parsing_error_page(
+        self, mock_session_cls: MagicMock, mock_sleep: MagicMock
+    ) -> None:
+        overview_html = self._build_schedule_html(
+            header_date_label="jeu. 10 déc.",
+            buttons=[("jeu. 10 déc.", "69,00 €"), ("ven. 11 déc.", "89,00 €")],
+        )
+        overview_resp = MagicMock()
+        overview_resp.status_code = HTTPStatus.OK
+        overview_resp.headers = {}
+        overview_resp.content = overview_html
+
+        failed_sub_resp = MagicMock()
+        failed_sub_resp.status_code = HTTPStatus.FORBIDDEN
+        failed_sub_resp.headers = {}
+        failed_sub_resp.text = "Blocked"
+        failed_sub_resp.content = b"<html><time>00:00</time><time>01:00</time></html>"
+
+        empty_ok = MagicMock()
+        empty_ok.status_code = HTTPStatus.OK
+        empty_ok.headers = {}
+        empty_ok.content = b"<html><body>No sailings</body></html>"
+
+        def fake_get(url: str, params: dict[str, str], timeout: int) -> MagicMock:
+            if params["depart"] == "PTP" and params["arrivee"] == "DOM":
+                if params["date_aller"].startswith("11/"):
+                    return failed_sub_resp
+                return overview_resp
+            return empty_ok
+
+        mock_session = MagicMock()
+        mock_session.get.side_effect = fake_get
+        mock_session_cls.return_value = mock_session
+
+        self.cmd.handle()
+
+        # Only the valid current-page sailing (08:00 -> 10:15) should be saved;
+        # the 403 sub-request error HTML (00:00 -> 01:00) must not be parsed.
+        sailings = list(Sailing.objects.all())
+        self.assertEqual(len(sailings), 1)
+        self.assertEqual(sailings[0].departure_time, time(8, 0))
+        self.assertEqual(sailings[0].arrival_time, time(10, 15))
+        self.assertEqual(sailings[0].price_text, "69,00 €")
 
 
 class PipelineAndSchedulerTests(TestCase):

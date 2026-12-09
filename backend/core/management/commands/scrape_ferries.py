@@ -1,21 +1,35 @@
-import time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from http import HTTPStatus
 import logging
-import requests
+import random
 import re
+import time
+from typing import Any, Mapping, Optional
+
 from bs4 import BeautifulSoup
-from typing import Any, Optional
-from datetime import datetime, timedelta, date
-from django.db import transaction
 from django.core.management.base import BaseCommand, CommandError
-from core.models import Location, Route, Carrier, Sailing
+from django.db import transaction
+import requests
+
 from core.constants import (
-    DEFAULT_FERRY_DURATION_MINS,
-    PORT_ROSEAU,
-    PORT_PTP,
-    PORT_FDF,
-    PORT_CASTRIES,
     DB_TO_SITE_OPTS,
+    DEFAULT_FERRY_DURATION_MINS,
+    FERRY_BASE_BACKOFF_SECONDS,
+    FERRY_ERROR_SNIPPET_LENGTH,
+    FERRY_MAX_BACKOFF_SECONDS,
+    FERRY_MAX_RETRIES,
+    FERRY_PACING_DELAY_SECONDS,
+    FERRY_REQUEST_TIMEOUT_SECONDS,
+    FERRY_RETRYABLE_HTTP_STATUSES,
+    FERRY_SUBREQUEST_DELAY_SECONDS,
+    PORT_CASTRIES,
+    PORT_FDF,
+    PORT_PTP,
+    PORT_ROSEAU,
 )
+from core.models import Carrier, Location, Route, Sailing
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +108,135 @@ class Command(BaseCommand):
                 port_loc.parent = parent_loc
                 port_loc.save()
 
+    @staticmethod
+    def _sanitize_snippet(text: str) -> str:
+        collapsed = " ".join(text.split())
+        if len(collapsed) > FERRY_ERROR_SNIPPET_LENGTH:
+            return f"{collapsed[:FERRY_ERROR_SNIPPET_LENGTH]}..."
+        return collapsed
+
+    @staticmethod
+    def _parse_retry_after(
+        headers: Mapping[str, str], now: Optional[datetime] = None
+    ) -> Optional[float]:
+        raw = next(
+            (v for k, v in headers.items() if k.lower() == "retry-after"),
+            None,
+        )
+        if not raw:
+            return None
+        value = raw.strip()
+        try:
+            seconds = float(value)
+            if seconds >= 0:
+                return min(seconds, FERRY_MAX_BACKOFF_SECONDS)
+        except ValueError:
+            pass
+        try:
+            reset_dt = parsedate_to_datetime(value)
+            if reset_dt.tzinfo is None:
+                reset_dt = reset_dt.replace(tzinfo=timezone.utc)
+            now_utc = now or datetime.now(timezone.utc)
+            delta = max(0.0, (reset_dt - now_utc).total_seconds())
+            return min(delta, FERRY_MAX_BACKOFF_SECONDS)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def fetch_page(
+        self,
+        session: requests.Session,
+        url: str,
+        params: dict[str, str],
+        *,
+        context: str,
+        max_retries: int = FERRY_MAX_RETRIES,
+    ) -> tuple[Optional[requests.Response], Optional[str]]:
+        """Fetch an FRS-Express HTML page with status logging and bounded retry on transient failures."""
+        for attempt in range(max_retries + 1):
+            try:
+                resp = session.get(
+                    url, params=params, timeout=FERRY_REQUEST_TIMEOUT_SECONDS
+                )
+                if resp.status_code == HTTPStatus.OK:
+                    resp.encoding = "utf-8"
+                    return resp, None
+
+                status_label = f"HTTP {resp.status_code}"
+                snippet = self._sanitize_snippet(getattr(resp, "text", "") or "")
+                snippet_display = snippet or "empty body"
+
+                if resp.status_code in FERRY_RETRYABLE_HTTP_STATUSES:
+                    if attempt < max_retries:
+                        retry_after = self._parse_retry_after(resp.headers)
+                        wait_time = (
+                            retry_after
+                            if retry_after is not None
+                            else min(
+                                (FERRY_BASE_BACKOFF_SECONDS * (2**attempt))
+                                + random.uniform(0.1, 0.5),
+                                FERRY_MAX_BACKOFF_SECONDS,
+                            )
+                        )
+                        logger.warning(
+                            "Ferry request %s returned %s (%s). Retrying in %.1fs (attempt %d/%d)...",
+                            context,
+                            status_label,
+                            snippet_display,
+                            wait_time,
+                            attempt + 1,
+                            max_retries,
+                        )
+                        time.sleep(wait_time)
+                        continue
+                    logger.error(
+                        "Ferry request %s failed after %d retries with %s (%s).",
+                        context,
+                        max_retries,
+                        status_label,
+                        snippet_display,
+                    )
+                    return None, status_label
+
+                logger.error(
+                    "Ferry request %s failed with non-retryable %s (%s).",
+                    context,
+                    status_label,
+                    snippet_display,
+                )
+                return None, status_label
+            except requests.RequestException as exc:
+                err_label = exc.__class__.__name__
+                if attempt < max_retries:
+                    wait_time = min(
+                        (FERRY_BASE_BACKOFF_SECONDS * (2**attempt))
+                        + random.uniform(0.1, 0.5),
+                        FERRY_MAX_BACKOFF_SECONDS,
+                    )
+                    logger.warning(
+                        "Ferry request %s raised %s: %s. Retrying in %.1fs (attempt %d/%d)...",
+                        context,
+                        err_label,
+                        exc,
+                        wait_time,
+                        attempt + 1,
+                        max_retries,
+                    )
+                    time.sleep(wait_time)
+                    continue
+                logger.error(
+                    "Ferry request %s failed after %d retries (%s: %s).",
+                    context,
+                    max_retries,
+                    err_label,
+                    exc,
+                )
+                return None, err_label
+
+        return None, "UnknownError"
+
     def handle(self, *args: Any, **kwargs: Any) -> None:
         self.stdout.write("🚢 Initializing FRS-Express Ferry Schedule Scraper...")
+        self.sailings_to_create = []
 
         # 1. Guarantee DB Dependencies Exist
         self.bootstrap_locations()
@@ -134,6 +275,7 @@ class Command(BaseCommand):
         start_date_base = today + timedelta(days=1)
         saw_response = False
         request_errors = 0
+        error_counts: Counter[str] = Counter()
 
         for origin_code, dest_code in final_routes:
             logger.info(f"Checking Route: {origin_code} -> {dest_code}")
@@ -161,12 +303,17 @@ class Command(BaseCommand):
                     "adultes": "1",
                     "enfants": "0",
                 }
+                context = f"{origin_code}->{dest_code} ({date_str})"
 
                 try:
-                    resp = session.get(BASE_URL, params=params, timeout=20)
-                    resp.encoding = "utf-8"
-                    if resp.status_code != 200:
+                    resp, err_label = self.fetch_page(
+                        session, BASE_URL, params, context=context
+                    )
+                    if resp is None:
                         request_errors += 1
+                        if err_label:
+                            error_counts[err_label] += 1
+                        time.sleep(FERRY_PACING_DELAY_SECONDS)
                         continue
                     saw_response = True
                     soup = BeautifulSoup(resp.content, "html.parser")
@@ -190,7 +337,7 @@ class Command(BaseCommand):
                             continue
 
                         is_current_page = False
-                        header_div = soup.find(text=re.compile("DATE DEPART"))
+                        header_div = soup.find(string=re.compile("DATE DEPART"))
                         if (
                             header_div
                             and self.parse_french_date(header_div) == target_date
@@ -201,25 +348,40 @@ class Command(BaseCommand):
                         if not is_current_page:
                             sub_params = params.copy()
                             sub_params["date_aller"] = target_date.strftime("%d/%m/%Y")
-                            sub_resp = session.get(
-                                BASE_URL, params=sub_params, timeout=20
+                            sub_context = (
+                                f"{origin_code}->{dest_code} "
+                                f"({sub_params['date_aller']} detail)"
                             )
-                            sub_resp.encoding = "utf-8"
+                            sub_resp, sub_err = self.fetch_page(
+                                session, BASE_URL, sub_params, context=sub_context
+                            )
+                            if sub_resp is None:
+                                request_errors += 1
+                                if sub_err:
+                                    error_counts[sub_err] += 1
+                                continue
                             target_soup = BeautifulSoup(sub_resp.content, "html.parser")
 
                         self.parse_daily_schedule(
                             target_soup, route_obj, target_date, day_price
                         )
                         processed_dates.add(target_date)
-                        time.sleep(1)
+                        time.sleep(FERRY_SUBREQUEST_DELAY_SECONDS)
+
+                    time.sleep(FERRY_PACING_DELAY_SECONDS)
 
                 except Exception as e:
                     request_errors += 1
-                    logger.error(f"Scrape Error: {e}")
+                    error_counts[e.__class__.__name__] += 1
+                    logger.error(f"Scrape Error on {context}: {e}")
 
         if request_errors > 0 and not saw_response:
+            error_summary = ", ".join(
+                f"{label} x{count}" for label, count in error_counts.most_common()
+            )
+            detail = f": {error_summary}" if error_summary else ""
             raise CommandError(
-                f"All ferry schedule requests failed ({request_errors} errors)."
+                f"All ferry schedule requests failed ({request_errors} errors{detail})."
             )
 
         # Atomic commit logic for safety
@@ -262,7 +424,7 @@ class Command(BaseCommand):
         to be the departure time, and the second is the arrival time.
         """
         try:
-            duration_nodes = soup.find_all(text=re.compile("Durée du voyage"))
+            duration_nodes = soup.find_all(string=re.compile("Durée du voyage"))
             if not duration_nodes:
                 self.fallback_parse_times(soup, route_obj, date_obj, price_text)
                 return
