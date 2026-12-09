@@ -78,8 +78,8 @@ Prop & Ferry calculates multi-leg travel itineraries by stitching together inter
 
 The database is actively maintained by two distinct, automated scrapers triggered by the containerized `prop-ferry-scheduler` service:
 
-- **The Flight Scraper:** Interfaces with the Duffel REST API to pull active schedules, pricing, and seat availability. Employs adaptive request pacing (0.5s baseline) and bounded exponential backoff ($\le 3$ retries with `Retry-After` header inspection) to eliminate HTTP 429 burst-rate throttling.
-- **The Ferry Scraper:** Uses `requests` and `BeautifulSoup` to scrape, parse, and normalize ferry schedules (FRS-Express) into the application's standard `ApiLeg` contract.
+- **The Flight Scraper:** Interfaces with the Duffel REST API to pull active schedules, pricing, and seat availability. Employs proactive window-reset throttling (`ratelimit-remaining` + RFC 2616 `ratelimit-reset` HTTP-date parsing), baseline request pacing (`0.5s`), and bounded retries ($\le 3$ attempts) for HTTP 429, transient `5xx`, and network errors.
+- **The Ferry Scraper:** Uses `requests` and `BeautifulSoup` to scrape, parse, and normalize ferry schedules (FRS-Express) into the application's standard `ApiLeg` contract, with status/snippet logging, baseline pacing, and bounded exponential backoff retries across transient HTTP `429`/`5xx`/Cloudflare `52x` failures.
 
 ### 4. Showcase Corridor Cards
 
