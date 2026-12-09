@@ -59,6 +59,7 @@ export function ReportModal() {
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -96,7 +97,7 @@ export function ReportModal() {
       dialog.removeEventListener("pointerdown", handlePointerDown);
       dialog.removeEventListener("pointerup", handlePointerUp);
     };
-  }, []);
+  }, [isOpen]);
 
   const handleOpen = () => {
     setSubmitError(null);
