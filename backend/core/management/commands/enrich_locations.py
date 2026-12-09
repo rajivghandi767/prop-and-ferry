@@ -1,6 +1,7 @@
 import logging
 from typing import Any
 from django.core.management.base import BaseCommand
+from core.constants import FERRY_TERMINAL_CODES
 from core.models import Location
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,11 @@ class Command(BaseCommand):
 
         # 1. Update or Create Metadata (Bootstrapping capability)
         for code, city, name, country in location_data:
-            loc_type = "PRT" if code in ["DMROS", "LCCAS", "GPPTP", "MQFDF"] else "APT"
+            loc_type = (
+                Location.LocationType.PRT
+                if code in FERRY_TERMINAL_CODES
+                else Location.LocationType.APT
+            )
 
             obj, created = Location.objects.update_or_create(
                 code=code,

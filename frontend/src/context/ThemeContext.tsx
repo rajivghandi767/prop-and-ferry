@@ -1,4 +1,4 @@
-import { createContext, useContext, ReactNode } from "react";
+import { createContext, use, ReactNode } from "react";
 import { useTheme } from "../hooks/useTheme";
 
 interface ThemeContextType {
@@ -8,17 +8,13 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType>({
   theme: "dark",
-  toggleTheme: () => {},
+  toggleTheme: () => undefined,
 });
 
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const themeValues = useTheme();
 
-  return (
-    <ThemeContext.Provider value={themeValues}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  return <ThemeContext value={themeValues}>{children}</ThemeContext>;
 };
 
-export const useThemeContext = () => useContext(ThemeContext);
+export const useThemeContext = () => use(ThemeContext);

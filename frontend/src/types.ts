@@ -22,24 +22,23 @@ export interface ApiLeg {
   carrier: {
     code: string;
     name: string;
-    website?: string;
+    website?: string | null;
   };
   departure_date: string;
   arrival_date: string;
   departure_time: string;
   arrival_time: string;
-  duration_minutes: number;
-  flight_number?: string;
-  aircraft_type?: string;
-  days_of_operation?: string;
+  duration_minutes: number | null;
+  flight_number?: string | null;
+  aircraft_type?: string | null;
+  days_of_operation?: string | null;
 
-  // Cleaned up Pricing & Seats
-  price_text?: string;
-  available_seats?: number;
+  price_text?: string | null;
+  available_seats?: number | null;
   is_sold_out?: boolean;
 
   layover_text?: string;
-  last_seen_at?: string;
+  last_seen_at?: string | null;
 }
 
 export interface Itinerary {

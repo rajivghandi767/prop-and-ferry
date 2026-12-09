@@ -35,12 +35,8 @@ export default tseslint.config(
       ],
       ...eslintReact.configs.recommended.rules,
       
-      // Stylistic/ergonomic overrides while keeping strict type-safety active
+      // Keep strict type-safety & hooks checks enabled; allow ergonomic || fallbacks on empty strings
       "@typescript-eslint/prefer-nullish-coalescing": "off",
-      "@typescript-eslint/no-empty-function": "off",
-      "@typescript-eslint/no-misused-promises": "off",
-      "@eslint-react/set-state-in-effect": "off",
-      "react-hooks/set-state-in-effect": "off"
     },
   }
 );

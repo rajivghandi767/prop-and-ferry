@@ -9,6 +9,8 @@ interface CalendarProps {
   windowEnd?: string;
 }
 
+const DAYS_OF_WEEK = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] as const;
+
 export function LeanCalendar({
   selectedDate,
   onDateSelect,
@@ -16,28 +18,35 @@ export function LeanCalendar({
   windowStart,
   windowEnd,
 }: CalendarProps) {
+  const selectedMonthKey = `${selectedDate.getFullYear()}-${selectedDate.getMonth()}`;
+  const [trackedMonthKey, setTrackedMonthKey] = useState(selectedMonthKey);
   const [currentMonthView, setCurrentMonthView] = useState(
-    new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1),
+    () => new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1),
   );
 
-  // Calendar Math
+  // Sync displayed calendar month when selectedDate jumps to another month externally
+  if (trackedMonthKey !== selectedMonthKey) {
+    setTrackedMonthKey(selectedMonthKey);
+    setCurrentMonthView(
+      new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1),
+    );
+  }
+
   const year = currentMonthView.getFullYear();
   const month = currentMonthView.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const firstDayOfMonth = new Date(year, month, 1).getDay(); // 0 = Sunday
+  const firstDayOfMonth = new Date(year, month, 1).getDay();
 
   const prevMonth = () => setCurrentMonthView(new Date(year, month - 1, 1));
   const nextMonth = () => setCurrentMonthView(new Date(year, month + 1, 1));
 
-  const daysOfWeek = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-
   return (
     <div className="w-full min-w-75 bg-bg-light dark:bg-bg-dark rounded-xl border border-gray-200 dark:border-neutral-800 shadow-2xl p-4 transition-colors duration-200">
-      {/* Header */}
       <div className="flex justify-between items-center mb-4 text-brand-light dark:text-brand-dark">
         <button
           type="button"
           onClick={prevMonth}
+          aria-label="Previous month"
           className="p-2 hover:bg-gray-100 dark:hover:bg-neutral-900 rounded-full font-bold transition-colors"
         >
           &lt;
@@ -51,15 +60,15 @@ export function LeanCalendar({
         <button
           type="button"
           onClick={nextMonth}
+          aria-label="Next month"
           className="p-2 hover:bg-gray-100 dark:hover:bg-neutral-900 rounded-full font-bold transition-colors"
         >
           &gt;
         </button>
       </div>
 
-      {/* Days of Week Row */}
       <div className="grid grid-cols-7 gap-1 text-center mb-2">
-        {daysOfWeek.map((day) => (
+        {DAYS_OF_WEEK.map((day) => (
           <div
             key={day}
             className="text-xs font-bold text-neutral-400 uppercase tracking-wider"
@@ -69,9 +78,9 @@ export function LeanCalendar({
         ))}
       </div>
 
-      {/* Calendar Grid */}
       <div className="grid grid-cols-7 gap-1">
         {Array.from({ length: firstDayOfMonth }).map((_, i) => (
+          // eslint-disable-next-line @eslint-react/no-array-index-key
           <div key={`empty-${i}`} className="p-2"></div>
         ))}
 
@@ -90,7 +99,7 @@ export function LeanCalendar({
 
           return (
             <button
-              key={i}
+              key={dateStr}
               type="button"
               onClick={() => {
                 onDateSelect(date);
@@ -114,7 +123,6 @@ export function LeanCalendar({
         })}
       </div>
 
-      {/* Legend */}
       <div className="mt-5 pt-3 border-t border-gray-100 dark:border-neutral-900 flex items-center justify-center gap-6 text-xs text-neutral-500 dark:text-neutral-400 font-medium tracking-wide">
         <div className="flex items-center gap-2">
           <div className="w-2.5 h-2.5 bg-green-400 dark:bg-green-500 rounded-full shadow-[0_0_8px_rgba(34,197,94,0.4)]"></div>{" "}

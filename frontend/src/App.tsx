@@ -11,6 +11,7 @@ import { DateCarousel } from "./components/DateCarousel";
 import { LeanCalendar } from "./components/LeanCalendar";
 import { LazySection } from "./components/LazySection";
 import { ShowcasePills } from "./components/ShowcasePills";
+import { MIN_LOCATION_CODE_LENGTH } from "./constants";
 import { fetchAvailableDates, searchRoutes } from "./utils/api";
 import { toISODate } from "./utils/dateUtils";
 import { usePortfolioData } from "./hooks/usePortfolioData";
@@ -72,6 +73,8 @@ function App() {
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const calendarRef = useRef<HTMLDivElement>(null);
   const skipNextDatesFetchRef = useRef(false);
+  const searchRequestIdRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   const [itineraries, setItineraries] = useState<Itinerary[]>([]);
   const [filter, setFilter] = useState<FilterType>("all");
@@ -88,23 +91,40 @@ function App() {
    * When a 1-click Showcase Route triggers a search directly, `skipNextDatesFetchRef`
    * suppresses this duplicate call since `/api/routes/search/` returns `available_dates`.
    */
+  const hasValidRouteCodes =
+    origin.length >= MIN_LOCATION_CODE_LENGTH &&
+    destination.length >= MIN_LOCATION_CODE_LENGTH;
+  const effectiveAvailableDates = hasValidRouteCodes ? availableDates : [];
+
   useEffect(() => {
     if (skipNextDatesFetchRef.current) {
       skipNextDatesFetchRef.current = false;
       return;
     }
-    if (origin.length >= 3 && destination.length >= 3) {
-      fetchAvailableDates(origin, destination)
-        .then((data) => {
-          if (data.available_dates) setAvailableDates(data.available_dates);
-          if (data.window_start) setWindowStart(data.window_start);
-          if (data.window_end) setWindowEnd(data.window_end);
-        })
-        .catch(console.error);
-    } else {
-      setAvailableDates([]);
+    if (!hasValidRouteCodes) {
+      return;
     }
-  }, [origin, destination]);
+    const controller = new AbortController();
+    void fetchAvailableDates(origin, destination, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (data.available_dates) setAvailableDates(data.available_dates);
+        if (data.window_start) setWindowStart(data.window_start);
+        if (data.window_end) setWindowEnd(data.window_end);
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted && import.meta.env.DEV) {
+          console.error(err);
+        }
+      });
+    return () => controller.abort();
+  }, [origin, destination, hasValidRouteCodes]);
+
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -140,6 +160,10 @@ function App() {
   ) => {
     const activeOrigin = overrideOrigin ?? origin;
     const activeDest = overrideDest ?? destination;
+    const requestId = ++searchRequestIdRef.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
 
     setLoading(true);
     setError("");
@@ -157,7 +181,11 @@ function App() {
         activeDest,
         searchDate,
         currentFilter,
+        controller.signal,
       );
+      if (requestId !== searchRequestIdRef.current) {
+        return;
+      }
 
       if (data.available_dates) {
         setAvailableDates(data.available_dates);
@@ -190,9 +218,14 @@ function App() {
         );
       }
     } catch (err: unknown) {
+      if (requestId !== searchRequestIdRef.current || controller.signal.aborted) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "An error occurred");
     } finally {
-      setLoading(false);
+      if (requestId === searchRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -246,6 +279,7 @@ function App() {
           </div>
           <div className="flex items-center justify-end w-24">
             <button
+              type="button"
               onClick={toggleTheme}
               aria-label="Toggle dark mode"
               className="p-2 rounded-lg text-neutral-600 dark:text-neutral-400 hover:bg-gray-100 dark:hover:bg-neutral-900 transition-colors"
@@ -283,7 +317,9 @@ function App() {
             </div>
 
             <button
+              type="button"
               onClick={handleSwap}
+              aria-label="Swap origin and destination"
               className="p-3 rounded-full bg-gray-100 dark:bg-neutral-900 hover:bg-gray-200 dark:hover:bg-neutral-800 text-brand-light dark:text-brand-dark transition-colors transform md:rotate-90"
             >
               ⇅
@@ -303,6 +339,7 @@ function App() {
                 DATE
               </label>
               <button
+                type="button"
                 onClick={() => setIsCalendarOpen(!isCalendarOpen)}
                 className="w-full p-3 text-left font-medium bg-bg-light dark:bg-bg-dark text-black dark:text-white rounded-lg border border-gray-300 dark:border-neutral-700 focus:border-brand-light dark:focus:border-brand-dark focus:ring-1 focus:ring-brand-light dark:focus:ring-brand-dark transition-colors"
               >
@@ -314,7 +351,7 @@ function App() {
                   <LeanCalendar
                     selectedDate={parseDateLocal(date)}
                     onDateSelect={handleDateSelect}
-                    availableDates={availableDates}
+                    availableDates={effectiveAvailableDates}
                     windowStart={windowStart}
                     windowEnd={windowEnd}
                   />
@@ -325,6 +362,7 @@ function App() {
 
           <div className="mt-6 flex justify-center">
             <button
+              type="button"
               onClick={handleSearchSubmit}
               disabled={loading}
               className="w-full md:w-1/3 bg-brand-light dark:bg-brand-dark text-white dark:text-black hover:opacity-90 font-bold py-3 px-6 rounded-lg disabled:opacity-50 transition-colors shadow-md"
@@ -361,7 +399,7 @@ function App() {
               <DateCarousel
                 selectedDate={parseDateLocal(displayDate)}
                 onDateSelect={handleDateSelect}
-                availableDates={availableDates}
+                availableDates={effectiveAvailableDates}
                 windowStart={windowStart}
                 windowEnd={windowEnd}
               />
@@ -374,6 +412,7 @@ function App() {
               {(["all", "ferry", "flight"] as FilterType[]).map((type) => (
                 <button
                   key={type}
+                  type="button"
                   onClick={() => handleFilterChange(type)}
                   className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold transition-colors ${
                     filter === type
