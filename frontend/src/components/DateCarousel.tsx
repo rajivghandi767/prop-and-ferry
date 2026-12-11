@@ -51,7 +51,6 @@ export function DateCarousel({
         const hasTravel = availableDates.includes(dateStr);
         const isClickable = isDateInSlidingWindow(
           date,
-          new Date(),
           windowStart,
           windowEnd,
         );

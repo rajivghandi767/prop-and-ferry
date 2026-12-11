@@ -12,6 +12,12 @@ class TransportFilter(StrEnum):
     FLIGHT = "flight"
 
 
+class TransportBadge(StrEnum):
+    AIR = "AIR"
+    FERRY = "FERRY"
+    AIR_FERRY = "AIR / FERRY"
+
+
 VALID_TRANSPORT_FILTERS: frozenset[str] = frozenset(TransportFilter)
 DEFAULT_LIST_PAGE_SIZE: int = 50
 MAX_LOCATION_CODE_LENGTH: int = 10
@@ -30,6 +36,37 @@ REGIONAL_HUBS: list[str] = [
     "SKB",
 ]
 GATEWAYS: list[str] = ["NYC", "MIA", "CLT", "LON", "PAR", "AMS", "FRA"]
+
+SHOWCASE_CORRIDORS: tuple[dict[str, str], ...] = (
+    {
+        "id": "nyc-dom",
+        "origin": "NYC",
+        "destination": "DOM",
+        "title": "🗽 New York → Dominica",
+        "badge": "Nonstop or Stitched",
+    },
+    {
+        "id": "mia-dom",
+        "origin": "MIA",
+        "destination": "DOM",
+        "title": "🏖️ Miami → Dominica",
+        "badge": "Direct / Feeder",
+    },
+    {
+        "id": "par-dom",
+        "origin": "PAR",
+        "destination": "DOM",
+        "title": "🥐 Paris → Dominica",
+        "badge": "Flight + Ferry",
+    },
+    {
+        "id": "lon-dom",
+        "origin": "LON",
+        "destination": "DOM",
+        "title": "🇬🇧 London → Dominica",
+        "badge": "Stitched Flight",
+    },
+)
 
 # --- FERRY CONFIGURATION (UN/LOCODE) ---
 # Canonical IDs (The Database Truth): UN/LOCODEs physically distinguish Ferry Terminals from Airports.

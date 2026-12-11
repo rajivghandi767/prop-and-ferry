@@ -7,7 +7,7 @@ from typing import Any
 from django.core.cache import cache
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,11 +19,13 @@ from .constants import (
     CACHE_TTL_REFERENCE,
     CACHE_TTL_SEARCH,
     DEFAULT_LIST_PAGE_SIZE,
+    GATEWAYS,
     MAX_CONNECT_SECONDS,
     MAX_LOCATION_CODE_LENGTH,
     MIN_CONNECT_FERRY_SECONDS,
     MIN_CONNECT_FLIGHT_SECONDS,
     SEARCH_WINDOW_DAYS,
+    SHOWCASE_CORRIDORS,
     TransportFilter,
     VALID_TRANSPORT_FILTERS,
 )
@@ -65,6 +67,27 @@ def get_sliding_window(today: date | None = None) -> tuple[date, date]:
         days_until_end = 2 - weekday
     window_end = today + timedelta(days=days_until_end)
     return window_start, window_end
+
+
+@api_view(["GET"])
+def app_config(request: Request) -> Response:
+    """Return server-authoritative search window bounds, gateways, and showcase corridors."""
+    today = timezone.localdate()
+    cache_key = f"prop_app_config_{today.isoformat()}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
+
+    window_start, window_end = get_sliding_window(today)
+    payload: dict[str, Any] = {
+        "window_start": window_start.isoformat(),
+        "window_end": window_end.isoformat(),
+        "default_date": window_start.isoformat(),
+        "gateway_codes": list(GATEWAYS),
+        "showcase_corridors": list(SHOWCASE_CORRIDORS),
+    }
+    cache.set(cache_key, payload, timeout=CACHE_TTL_REFERENCE)
+    return Response(payload)
 
 
 def filter_and_sort_itineraries(

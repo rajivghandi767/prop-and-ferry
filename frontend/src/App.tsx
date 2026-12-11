@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import type { Itinerary, ApiLeg, ApiResponse } from "./types";
+import type { Itinerary, ApiLeg, ApiResponse, ShowcaseCorridor } from "./types";
 import { useThemeContext } from "./context/ThemeContext";
 import { Sun, Moon, Plane, Ship, Users } from "./components/Icons";
 
@@ -12,15 +12,9 @@ import { LeanCalendar } from "./components/LeanCalendar";
 import { LazySection } from "./components/LazySection";
 import { ShowcasePills } from "./components/ShowcasePills";
 import { MIN_LOCATION_CODE_LENGTH } from "./constants";
-import { fetchAvailableDates, searchRoutes } from "./utils/api";
+import { fetchAppConfig, fetchAvailableDates, searchRoutes } from "./utils/api";
 import { toISODate } from "./utils/dateUtils";
 import { usePortfolioData } from "./hooks/usePortfolioData";
-
-const getTomorrowString = (): string => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return toISODate(d);
-};
 
 const parseDateLocal = (dateStr: string) => {
   if (!dateStr) return new Date();
@@ -63,13 +57,15 @@ function App() {
   // Search Parameter State: Represents the user's current query
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
-  const [date, setDate] = useState(getTomorrowString());
+  const [date, setDate] = useState("");
   // Tracks the originally requested date before any API auto-correction
   const [searchedDate, setSearchedDate] = useState("");
 
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [windowStart, setWindowStart] = useState<string | undefined>(undefined);
   const [windowEnd, setWindowEnd] = useState<string | undefined>(undefined);
+  const [gatewayCodes, setGatewayCodes] = useState<string[]>([]);
+  const [showcaseCorridors, setShowcaseCorridors] = useState<ShowcaseCorridor[]>([]);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const calendarRef = useRef<HTMLDivElement>(null);
   const skipNextDatesFetchRef = useRef(false);
@@ -82,6 +78,27 @@ function App() {
   const [dateChanged, setDateChanged] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let isMounted = true;
+    void fetchAppConfig()
+      .then((cfg) => {
+        if (!isMounted) return;
+        setWindowStart(cfg.window_start);
+        setWindowEnd(cfg.window_end);
+        setGatewayCodes(cfg.gateway_codes);
+        setShowcaseCorridors(cfg.showcase_corridors);
+        setDate((prev) => prev || cfg.default_date);
+      })
+      .catch((err: unknown) => {
+        if (isMounted && import.meta.env.DEV) {
+          console.error("Failed to load app config", err);
+        }
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   /**
    * Effect: Fetch Available Dates
@@ -197,7 +214,7 @@ function App() {
         setWindowEnd(data.window_end);
       }
 
-      const resolvedDate = data.found_date || searchDate || getTomorrowString();
+      const resolvedDate = data.found_date || searchDate || windowStart || "";
       if (!searchDate) {
         setDate(resolvedDate);
         setSearchedDate(resolvedDate);
@@ -343,7 +360,7 @@ function App() {
                 onClick={() => setIsCalendarOpen(!isCalendarOpen)}
                 className="w-full p-3 text-left font-medium bg-bg-light dark:bg-bg-dark text-black dark:text-white rounded-lg border border-gray-300 dark:border-neutral-700 focus:border-brand-light dark:focus:border-brand-dark focus:ring-1 focus:ring-brand-light dark:focus:ring-brand-dark transition-colors"
               >
-                {formatDateShort(date)}
+                {date ? formatDateShort(date) : "Select date"}
               </button>
 
               {isCalendarOpen && (
@@ -374,6 +391,7 @@ function App() {
 
         {/* Showcase Route Pills for Instant Stitching Showcase */}
         <ShowcasePills
+          corridors={showcaseCorridors}
           onSelectRoute={handleSelectShowcaseRoute}
           currentOrigin={origin}
           currentDestination={destination}
@@ -387,9 +405,11 @@ function App() {
               <span className="font-semibold text-neutral-700 dark:text-neutral-300">⚠️ Proof of Concept</span>
               {" — "}live multi-modal graph stitching across international flights, regional turboprops, and ferries to Dominica.
             </p>
-            <p className="mt-1 text-center text-neutral-400 dark:text-neutral-500">
-              Gateways: NYC · MIA · CLT · LON · PAR · bi-weekly rolling schedule.
-            </p>
+            {gatewayCodes.length > 0 && (
+              <p className="mt-1 text-center text-neutral-400 dark:text-neutral-500">
+                Gateways: {gatewayCodes.join(" · ")} · bi-weekly rolling schedule.
+              </p>
+            )}
           </div>
         </div>
 
@@ -445,27 +465,16 @@ function App() {
                 Looking to test the multi-modal stitcher? Try one of our verified active corridors into Dominica:
               </p>
               <div className="flex flex-wrap justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleSelectShowcaseRoute("NYC", "DOM")}
-                  className="text-xs px-3 py-1.5 rounded-full bg-bg-light dark:bg-bg-dark border border-gray-300 dark:border-neutral-700 text-brand-light dark:text-brand-dark hover:border-brand-light font-medium transition-colors cursor-pointer"
-                >
-                  🗽 NYC → Dominica
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectShowcaseRoute("MIA", "DOM")}
-                  className="text-xs px-3 py-1.5 rounded-full bg-bg-light dark:bg-bg-dark border border-gray-300 dark:border-neutral-700 text-brand-light dark:text-brand-dark hover:border-brand-light font-medium transition-colors cursor-pointer"
-                >
-                  🏖️ Miami → Dominica
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectShowcaseRoute("PAR", "DOM")}
-                  className="text-xs px-3 py-1.5 rounded-full bg-bg-light dark:bg-bg-dark border border-gray-300 dark:border-neutral-700 text-brand-light dark:text-brand-dark hover:border-brand-light font-medium transition-colors cursor-pointer"
-                >
-                  🥐 Paris → Dominica
-                </button>
+                {showcaseCorridors.slice(0, 3).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => handleSelectShowcaseRoute(c.origin, c.destination)}
+                    className="text-xs px-3 py-1.5 rounded-full bg-bg-light dark:bg-bg-dark border border-gray-300 dark:border-neutral-700 text-brand-light dark:text-brand-dark hover:border-brand-light font-medium transition-colors cursor-pointer"
+                  >
+                    {c.title}
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -572,7 +581,7 @@ function App() {
 
                           <div className="flex flex-wrap items-center gap-2">
                             {/* Price Pill */}
-                            {leg.is_sold_out || leg.available_seats === 0 ? (
+                            {leg.is_sold_out ? (
                               <span className="text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30 px-2.5 py-1 rounded-md border border-amber-200/50 dark:border-amber-800/30">
                                 Sold Out / High Demand
                               </span>
@@ -591,7 +600,7 @@ function App() {
                               className={`flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-md border ${
                                 leg.is_ferry
                                   ? "bg-indigo-50 text-indigo-600 border-indigo-100 dark:bg-indigo-900/20 dark:text-indigo-300 dark:border-indigo-800/30"
-                                  : (leg.is_sold_out || leg.available_seats === 0)
+                                  : leg.is_sold_out
                                   ? "bg-rose-50 text-rose-700 border-rose-100 dark:bg-rose-900/20 dark:text-rose-300 dark:border-rose-800/30"
                                   : "bg-amber-50 text-amber-700 border-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:border-amber-800/30"
                               }`}
@@ -603,7 +612,7 @@ function App() {
                               <span>
                                 {leg.is_ferry
                                   ? "General Seating"
-                                  : (leg.is_sold_out || leg.available_seats === 0)
+                                  : leg.is_sold_out
                                   ? "0 Seats Left (Sold Out)"
                                   : `${leg.available_seats !== undefined && leg.available_seats !== null ? leg.available_seats : "--"} Seats Left`}
                               </span>
@@ -620,7 +629,7 @@ function App() {
                             rel="noreferrer"
                             className="bg-brand-light dark:bg-brand-dark hover:opacity-90 text-white dark:text-black text-xs px-4 py-2 rounded-full font-bold shadow-sm whitespace-nowrap"
                           >
-                            {leg.is_sold_out || leg.available_seats === 0
+                            {leg.is_sold_out
                               ? "Check Standby"
                               : "Book Direct"}
                           </a>

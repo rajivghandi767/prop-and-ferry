@@ -75,26 +75,12 @@ export function AirportSelect({
     setIsOpen(val.length > 0);
   };
 
-  const getBadgeInfo = (loc: Location) => {
-    if (loc.has_children) {
-      return {
-        label: "AIR / FERRY",
-        className:
-          "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
-      };
-    }
-    if (loc.location_type === "PRT") {
-      return {
-        label: "FERRY",
-        className:
-          "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300",
-      };
-    }
-    return {
-      label: "AIR",
-      className:
-        "bg-gray-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
-    };
+  const badgeClasses: Record<string, string> = {
+    "AIR / FERRY":
+      "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300",
+    FERRY:
+      "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300",
+    AIR: "bg-gray-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
   };
 
   return (
@@ -122,7 +108,9 @@ export function AirportSelect({
       {isOpen && filtered.length > 0 && (
         <ul className="absolute top-full left-0 right-0 mt-1 max-h-60 overflow-y-auto bg-bg-light dark:bg-bg-dark border border-gray-200 dark:border-neutral-800 rounded-lg shadow-xl z-50">
           {filtered.map((loc) => {
-            const badge = getBadgeInfo(loc);
+            const badgeLabel = loc.transport_badge ?? "AIR";
+            const badgeClassName =
+              badgeClasses[badgeLabel] ?? badgeClasses.AIR;
 
             return (
               <li
@@ -143,9 +131,9 @@ export function AirportSelect({
                     {loc.name || loc.code}
                   </span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded font-bold whitespace-nowrap ${badge.className}`}
+                    className={`text-[10px] px-1.5 py-0.5 rounded font-bold whitespace-nowrap ${badgeClassName}`}
                   >
-                    {badge.label}
+                    {badgeLabel}
                   </span>
                 </div>
               </li>

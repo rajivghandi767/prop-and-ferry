@@ -1,8 +1,14 @@
 import { API_URL } from "../config";
 import { API_TIMEOUT_MS } from "../constants";
-import type { ApiResponse, AvailableDatesResponse, Location } from "../types";
+import type {
+  ApiResponse,
+  AppConfigResponse,
+  AvailableDatesResponse,
+  Location,
+} from "../types";
 
 let locationsPromise: Promise<Location[]> | null = null;
+let appConfigPromise: Promise<AppConfigResponse> | null = null;
 
 function buildRequestSignal(
   callerSignal?: AbortSignal,
@@ -90,6 +96,23 @@ export const fetchLocations = async (): Promise<Location[]> => {
       throw err;
     });
   return locationsPromise;
+};
+
+export const fetchAppConfig = async (): Promise<AppConfigResponse> => {
+  appConfigPromise ??= fetch(`${API_URL}/api/config/`, {
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  })
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error("Failed to fetch app config");
+      }
+      return (await response.json()) as AppConfigResponse;
+    })
+    .catch((err: unknown) => {
+      appConfigPromise = null;
+      throw err;
+    });
+  return appConfigPromise;
 };
 
 export const submitReport = async (
