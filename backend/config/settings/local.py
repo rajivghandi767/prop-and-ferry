@@ -1,5 +1,6 @@
 from .base import *
 import os
+from urllib.parse import urlparse
 from config.utils import is_service_available
 
 # ============================================================================
@@ -48,11 +49,34 @@ CSRF_COOKIE_SECURE = False
 CSRF_USE_SESSIONS = False
 
 # ============================================================================
-# SESSION SETTINGS FOR DEVELOPMENT
+# SESSION & CACHING CONFIGURATION FOR DEVELOPMENT
 # ============================================================================
+SESSION_ENGINE = "django.contrib.sessions.backends.cache"
 SESSION_COOKIE_SECURE = False
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_HTTPONLY = True
+
+_redis_url = os.getenv("REDIS_URL", "").strip().strip("'\"")
+_parsed_redis = urlparse(_redis_url) if _redis_url else None
+if (
+    _parsed_redis
+    and _parsed_redis.hostname
+    and is_service_available(_parsed_redis.hostname, _parsed_redis.port or 6379)
+):
+    print(f"✅ Connected to Redis at {_parsed_redis.hostname}:{_parsed_redis.port or 6379}")
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": _redis_url,
+        }
+    }
+else:
+    print("⚠️ Redis unreachable. Falling back to LocMemCache.")
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
 
 # ============================================================================
 # DATABASE FOR DEVELOPMENT
