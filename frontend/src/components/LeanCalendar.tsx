@@ -92,7 +92,6 @@ export function LeanCalendar({
           const isToday = toISODate(new Date()) === dateStr;
           const isClickable = isDateInSlidingWindow(
             date,
-            new Date(),
             windowStart,
             windowEnd,
           );

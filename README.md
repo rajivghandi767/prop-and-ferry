@@ -10,7 +10,7 @@ As an aviation nerd born in Dominica and residing in NYC, I built this applicati
 
 This application is a Proof of Concept (POC) built to demonstrate complex system architecture, in-memory graph traversal, and aggregator quota governance. It is actively maintained as an engineering portfolio piece.
 
-While the data powering the frontend is sourced **live** via the Duffel REST API and automated web scrapers, **the booking window is intentionally restricted to a 3-day rolling forecast.** This constraint is a deliberate engineering tradeoff designed to stay well within aggregator free-tier allowances and prevent excess search surcharges while keeping the core routing logic fully functional for demonstration.
+While the data powering the frontend is sourced **live** via the Duffel REST API and automated web scrapers, **the booking window is intentionally restricted to a 3-to-4-day rolling forecast** (4 days on Wednesday, 3 days on Sunday). This constraint is a deliberate engineering tradeoff designed to stay well within aggregator free-tier allowances and prevent excess search surcharges while keeping the core routing logic fully functional for demonstration.
 
 ---
 
@@ -27,7 +27,7 @@ While the data powering the frontend is sourced **live** via the Duffel REST API
 - [🔄 Architecture Shift: The Amadeus Deprecation](#-architecture-shift-the-amadeus-deprecation)
 - [⚙️ CI/CD & Monitoring](#️-cicd--monitoring)
 - [💻 Local Development](#-local-development)
-- [📫 Contact](#-contact)
+- [📫 Contact](#-lets-connect)
 
 ---
 
@@ -63,23 +63,23 @@ While the data powering the frontend is sourced **live** via the Duffel REST API
 
 ### 1. In-Memory Graph Traversal (The "Stitcher")
 
-Rather than relying on computationally expensive recursive SQL queries, the backend pulls normalized route data and uses O(1) dictionary and set lookups (`locs_dict`, `carriers_dict`) to map topologies in memory. Under a strict **Smart Server / Dumb Client** architecture, `RouteSearchService` enriches each leg with server-computed presentation metadata (`segment_number`, `total_segments`, `leg_type`) so the React frontend renders itineraries with zero domain logic. The stitcher natively understands overnight delays, dynamically flagging connections that require a hotel stay before an onward ferry transfer. Multi-leg itineraries are assembled by pairing Leg 1 (international gateway → Caribbean hub) with Leg 2 (hub → Dominica, either via flight or ferry), with timing constraints enforced per mode (minimum 2-hour plane-to-ferry connection window).
+Rather than relying on computationally expensive recursive SQL queries, `RouteViewSet.search()` pulls normalized route data and maps hub topologies in memory using alias expansion (`hub_alias_map` and `expanded_hubs`). Under a **Smart Server / Dumb Client** architecture, `ItineraryLegSerializer` and `LocationSerializer` compute all authoritative transit metadata on the server (`layover_text`, `is_sold_out`, `transport_badge`), while `GET /api/config/` serves the active sliding window bounds, default date, gateway list, and showcase corridors so the React frontend carries zero domain scheduling logic. *(As a deliberate UX latency tradeoff, the origin/destination combobox filters the ~25-row `/api/locations/` reference catalog client-side to avoid per-keystroke round-trips on edge Raspberry Pi hardware.)* The stitcher natively understands overnight delays, dynamically flagging connections that require a hotel stay before an onward ferry transfer. Multi-leg itineraries are assembled by pairing Leg 1 (international gateway → Caribbean hub) with Leg 2 (hub → Dominica, either via flight or ferry), with timing constraints enforced per mode (minimum 2-hour plane-to-ferry connection window).
 
 ### 2. Backend API & Aggressive Redis Caching
 
 Prop & Ferry calculates multi-leg travel itineraries by stitching together intersecting flights and marine sailings. Because computing dynamic routing with overnight layover logic is computationally expensive, the Backend API is heavily optimized and hardened:
 
 - **Pre-Serialization Caching:** Instead of caching raw Django HTTP responses (which breaks Django REST Framework serialization and CORS), the app intercepts requests at the view level and caches raw Python dictionary payloads in Redis. 
-- **Idempotent Search Results:** Complex route calculations are cached dynamically using a combined `{origin}_{destination}_{date}` cache key. This guarantees that duplicate searches from users exploring the same routes result in instantaneous, memory-served responses.
-- **Static Reference Caching:** High-volume initialization endpoints (like the complete lists of Locations and Carriers) are cached for extended periods, reducing the initial frontend load time to mere milliseconds and preventing database I/O bloat.
-- **Endpoint Hardening & Rate Limiting:** Issue and feedback submissions (`FeedbackCreateView`) are locked to `POST`-only with DRF `ScopedRateThrottle` (`20/hour`) and strict `1000`-character message length enforcement.
+- **Idempotent Search Results:** Complex route calculations are cached dynamically using a combined `prop_search_{origin}_{destination}_{date}_{transport_filter}` cache key. This guarantees that duplicate searches from users exploring the same routes and mode filters result in instantaneous, memory-served responses.
+- **Static Reference Caching:** High-volume initialization endpoints (`/api/locations/`, `/api/carriers/`, and `/api/config/`) are cached for 1 hour in Redis, reducing initial frontend load time to mere milliseconds and preventing database I/O bloat.
+- **Endpoint Hardening & Rate Limiting:** Issue and feedback submissions (`ReportedIssueViewSet` at `POST /api/reports/`) are locked to `POST`-only with DRF `ScopedRateThrottle` (`20/hour`) and strict `1000`-character message length enforcement.
 
 ### 3. Dual-Source ETL Pipeline
 
 The database is actively maintained by two distinct, automated scrapers triggered by the containerized `prop-ferry-scheduler` service:
 
 - **The Flight Scraper:** Interfaces with the Duffel REST API to pull active schedules, pricing, and seat availability. Employs proactive window-reset throttling (`ratelimit-remaining` + RFC 2616 `ratelimit-reset` HTTP-date parsing), baseline request pacing (`0.5s`), and bounded retries ($\le 3$ attempts) for HTTP 429, transient `5xx`, and network errors.
-- **The Ferry Scraper:** Uses `requests` and `BeautifulSoup` to scrape, parse, and normalize ferry schedules (FRS-Express) into the application's standard `ApiLeg` contract, with status/snippet logging, baseline pacing, and bounded exponential backoff retries across transient HTTP `429`/`5xx`/Cloudflare `52x` failures.
+- **The Ferry Scraper:** Uses `requests` and `BeautifulSoup` to scrape, parse, and persist FRS-Express ferry schedules into Django `Route` and `Sailing` models (later serialized into `ApiLeg` payloads by `ItineraryLegSerializer`), with status/snippet logging, baseline pacing, and bounded exponential backoff retries across transient HTTP `429`/`5xx`/Cloudflare `52x` failures.
 
 ### 4. Showcase Corridor Cards
 
@@ -109,7 +109,7 @@ Under Duffel's pricing model, accounts with zero monthly bookings are treated as
 Querying a naive, brute-force Cartesian matrix across all Caribbean destinations and international gateways would rapidly blow past this quota. To ensure the application operates at **$0.00 actual cost** while preserving a large safety margin, the ETL pipeline utilizes a **Domain-Driven Waterfall Discovery Strategy**:
 
 - **The Global Constraint Map:** Queries strictly model real-world aviation corridors across 7 Gateways and 8 Regional Hubs:
-  - **North America:** `NYC` (transits `JFK`/`EWR`), `MIA` (direct American Airlines to `DOM`, and feeders `FDF`, `PTP`, `SJU`, `SXM`, `SKB`), and `CLT` (American Airlines hub feeding `ANU`, `BGI`, `UVF`, `SJU`, `SXM`, `SKB`).
+  - **North America:** `NYC` (transits `JFK`/`EWR`), `MIA` (direct American Airlines to `DOM`, and feeders `SJU`, `SXM`, `SKB`, `BGI`, `FDF`, `PTP`), and `CLT` (American Airlines hub feeding `ANU`, `BGI`, `UVF`, `SJU`, `SXM`, `SKB`).
   - **Europe:** `LON` (feeds Commonwealth hubs `ANU`, `BGI`, `SKB`), `PAR` (feeds French ferry ports `PTP`, `FDF`), `AMS` (direct KLM to `SXM`), and `FRA` (direct Condor to `BGI`).
   - **Direct Non-Stops to `DOM`:** Discovers direct non-stop trunks (`MIA <-> DOM` on American Airlines daily/multi-weekly and `EWR <-> DOM` on United Airlines Wednesdays & Saturdays) and active island turboprop/jet feeders (`ANU`, `BGI`, `SXM`, `SJU`, `SKB`). *Note: `EIS <-> DOM` is operated by interCaribbean Airways which is not integrated into Duffel NDC, so it is pruned from live scraping.*
 - **Ferry Hand-Offs:** The pipeline cross-references maritime data from *L'Express des Îles* (`PTP`, `FDF`, `UVF` / Castries $\leftrightarrow$ Roseau `DMROS`), suppressing air queries for routes where sea transport is the dominant default.
@@ -165,11 +165,11 @@ flowchart TD
 **The Math (Why Bi-Weekly Wed/Sun?):**
 By syncing the pipeline to a **bi-weekly cadence (4 days on Wednesday, 3 days on Sunday)**, the pipeline achieves complete weekly coverage within quota:
 
-- **Wednesday:** 4 forecast days $\times$ ~40 route queries $\approx$ **160 calls**
-- **Sunday:** 3 forecast days $\times$ ~40 route queries $\approx$ **120 calls**
-- **Weekly Total:** $\approx$ **280 calls / week** ($\approx$ **1,213 calls / month**)
-- **Quota Consumption:** Uses **~81%** of Duffel's 1,500 free monthly search allowance.
-- **Safety Margin:** Leaves ~287 free searches per month as an operational buffer for local testing, container restarts, and manual `run_scheduler --once` runs.
+- **Wednesday:** 4 forecast days (3 standard days $\times$ 42 queries + Saturday $\times$ 44 queries including `EWR <-> DOM`) = **170 calls**
+- **Sunday:** 3 forecast days (2 standard days $\times$ 42 queries + Wednesday $\times$ 44 queries including `EWR <-> DOM`) = **128 calls**
+- **Weekly Total:** **298 calls / week** ($\approx$ **1,291 calls / month**)
+- **Quota Consumption:** Uses **~86%** of Duffel's 1,500 free monthly search allowance.
+- **Safety Margin:** Leaves ~209 free searches per month as an operational buffer for local testing, container restarts, and manual `run_scheduler --once` runs.
 - **Total Incurred Cost:** **$0.00** (zero excess search fees).
 - **Execution Time:** **$\approx 85$ seconds** on the Raspberry Pi (`prop-ferry-scheduler` container).
 
@@ -180,8 +180,8 @@ By syncing the pipeline to a **bi-weekly cadence (4 days on Wednesday, 3 days on
 To protect the host SD card from I/O degradation and database bloat:
 
 - The PostgreSQL instance resides on a dedicated, isolated `database` Docker network preventing any external ingress. Database catalogs and user roles are dynamically provisioned via automated initialization scripts to completely segregate Prop & Ferry's data layer from other homelab applications.
-- The ferry scraper executes within an `atomic` database transaction, cleanly wiping and replacing the current schedule without locking the UI.
-- Both scrapers actively prune historical (past-date) transit records on initialization to keep PostgreSQL queries lightning fast.
+- The ferry scraper executes within an `atomic` database transaction once scraping succeeds (non-empty results), cleanly wiping and replacing upcoming sailings without locking the UI or clearing data on upstream errors.
+- `fetch_duffel_routes` actively prunes historical (past-date) flight instances on initialization (`date < today`) to keep PostgreSQL queries fast.
 
 ---
 
@@ -206,7 +206,7 @@ _Note: The original Amadeus scraper (`fetch_routes.py`) has been removed from th
 > The legacy Groovy pipelines have been preserved for historical context in the [`archive/jenkins-pipeline`](https://github.com/rajivghandi767/prop-and-ferry/tree/archive/jenkins-pipeline) branch.
 
 Automated GitHub Actions pipelines handle the full lifecycle of the application:
-- **Event-Driven Deployment:** Commits to `main` trigger the full `Test Suite` (`python manage.py test`, `Dockerfile.prod` + `gunicorn --check-config`, `npm ci`, `eslint`, `tsc -b && vite build`, and `vitest`), build multi-stage Docker images on `ubuntu-24.04-arm`, and immediately deploy to the Raspberry Pi via host-serialized (`flock`) rolling restarts (`docker compose up -d --wait`) with automatic healthcheck rollback. HashiCorp Vault is dynamically queried to inject runtime secrets.
+- **Event-Driven Deployment:** Commits to `main` trigger the full `Test Suite` (`python manage.py test`, `mypy .`, `Dockerfile.prod` + `gunicorn --check-config`, `npm ci`, `eslint`, `tsc -b && vite build`, and `vitest`), build multi-stage Docker images on `ubuntu-24.04-arm`, and immediately deploy to the Raspberry Pi via host-serialized (`flock`) rolling restarts (`docker compose up -d --wait`) with automatic healthcheck rollback. HashiCorp Vault is dynamically queried to inject runtime secrets.
 - **Observability Stack:** Prometheus scrapes metrics across the containers, alerting Discord via Alertmanager if memory limits or service drops are detected.
 
 ETL pipelines run inside the containerized `prop-ferry-scheduler` service (`python manage.py run_scheduler`) at **`02:30 AM` (`America/New_York`) every Wednesday & Sunday**, executing sequentially within the production Docker stack and posting ✅ success / 🚨 failure alerts directly to `#data-pipeline` (`DISCORD_DATAPIPES_WEBHOOK_URL`):

@@ -1094,5 +1094,55 @@ class Wave1HardeningTests(TestCase):
         self.assertEqual(sailings_resp.status_code, HTTPStatus.OK)
         self.assertIn("results", sailings_resp.json())
 
+    def test_location_transport_badge_distinguishes_pure_air_hubs_from_multimodal(
+        self,
+    ) -> None:
+        nyc = Location.objects.create(
+            code="NYC", name="New York Metro", city="New York", location_type="APT"
+        )
+        self.jfk.parent = nyc
+        self.jfk.save(update_fields=["parent"])
+        Location.objects.create(
+            code="EWR",
+            name="Newark",
+            city="Newark",
+            location_type="APT",
+            parent=nyc,
+        )
+        Location.objects.create(
+            code="DMROS",
+            name="Roseau Ferry Terminal",
+            city="Roseau",
+            location_type="PRT",
+            parent=self.dom,
+        )
+        Location.objects.create(
+            code="LCCAS",
+            name="Castries Ferry Terminal",
+            city="Castries",
+            location_type="PRT",
+        )
+        cache.clear()
+
+        resp = self.client.get("/api/locations/")
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        by_code = {loc["code"]: loc["transport_badge"] for loc in resp.json()}
+        self.assertEqual(by_code["NYC"], "AIR")
+        self.assertEqual(by_code["DOM"], "AIR / FERRY")
+        self.assertEqual(by_code["LCCAS"], "FERRY")
+
+    def test_app_config_returns_window_gateways_and_showcase_corridors(self) -> None:
+        cache.clear()
+        resp = self.client.get("/api/config/")
+        self.assertEqual(resp.status_code, HTTPStatus.OK)
+        data = resp.json()
+        self.assertEqual(data["default_date"], data["window_start"])
+        self.assertLessEqual(data["window_start"], data["window_end"])
+        for code in ("NYC", "MIA", "CLT", "LON", "PAR", "AMS", "FRA"):
+            self.assertIn(code, data["gateway_codes"])
+        self.assertEqual(len(data["showcase_corridors"]), 4)
+        self.assertEqual(data["showcase_corridors"][0]["origin"], "NYC")
+        self.assertEqual(data["showcase_corridors"][0]["destination"], "DOM")
+
 
 

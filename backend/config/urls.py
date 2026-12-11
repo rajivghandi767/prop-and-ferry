@@ -12,6 +12,7 @@ from core.views import (
     RouteViewSet,
     CarrierViewSet,
     SailingViewSet,
+    app_config,
 )
 
 
@@ -56,6 +57,7 @@ urlpatterns = [
     # Root API Endpoint
     path("", api_root, name="api-root"),
     # API Routes (Router now handles 'api/routes/search/')
+    path("api/config/", app_config, name="app-config"),
     path("api/", include(router.urls)),
     # DRF Authentication removed as it is unnecessary for this project
     # Health Check Endpoints

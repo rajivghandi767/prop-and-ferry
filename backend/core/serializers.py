@@ -4,7 +4,7 @@ from datetime import date, time, timedelta
 from typing import Any
 from rest_framework import serializers
 
-from .constants import MAX_ISSUE_NOTE_LENGTH, SOLD_OUT_LABEL
+from .constants import MAX_ISSUE_NOTE_LENGTH, SOLD_OUT_LABEL, TransportBadge
 from .models import Carrier, FlightInstance, Location, ReportedIssue, Route, Sailing
 
 type TransitLeg = FlightInstance | Sailing
@@ -32,6 +32,7 @@ class LocationSerializer(serializers.ModelSerializer):
         source="parent.code", read_only=True, default=None
     )
     has_children = serializers.SerializerMethodField()
+    transport_badge = serializers.SerializerMethodField()
 
     class Meta:
         model = Location
@@ -44,11 +45,24 @@ class LocationSerializer(serializers.ModelSerializer):
             "location_type",
             "parent_code",
             "has_children",
+            "transport_badge",
         ]
 
     def get_has_children(self, obj: Location) -> bool:
         # Prevent N+1 query by checking the prefetched cache
         return len(obj.sub_locations.all()) > 0
+
+    def get_transport_badge(self, obj: Location) -> str:
+        types = {obj.location_type} | {
+            child.location_type for child in obj.sub_locations.all()
+        }
+        has_air = Location.LocationType.APT in types
+        has_ferry = Location.LocationType.PRT in types
+        if has_air and has_ferry:
+            return TransportBadge.AIR_FERRY.value
+        if has_ferry:
+            return TransportBadge.FERRY.value
+        return TransportBadge.AIR.value
 
 
 class CarrierSerializer(serializers.ModelSerializer):

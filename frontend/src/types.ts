@@ -1,3 +1,5 @@
+export type TransportBadge = "AIR" | "FERRY" | "AIR / FERRY";
+
 export interface Location {
   id: number;
   code: string;
@@ -7,6 +9,23 @@ export interface Location {
   location_type: string;
   parent_code?: string | null;
   has_children?: boolean;
+  transport_badge?: TransportBadge;
+}
+
+export interface ShowcaseCorridor {
+  id: string;
+  origin: string;
+  destination: string;
+  title: string;
+  badge: string;
+}
+
+export interface AppConfigResponse {
+  window_start: string;
+  window_end: string;
+  default_date: string;
+  gateway_codes: string[];
+  showcase_corridors: ShowcaseCorridor[];
 }
 
 export interface LegEndpoint {

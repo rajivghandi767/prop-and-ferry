@@ -1,43 +1,7 @@
-interface ShowcaseCorridor {
-  id: string;
-  origin: string;
-  destination: string;
-  title: string;
-  badge: string;
-}
-
-const SHOWCASE_CORRIDORS: ShowcaseCorridor[] = [
-  {
-    id: "nyc-dom",
-    origin: "NYC",
-    destination: "DOM",
-    title: "🗽 New York → Dominica",
-    badge: "Nonstop or Stitched",
-  },
-  {
-    id: "mia-dom",
-    origin: "MIA",
-    destination: "DOM",
-    title: "🏖️ Miami → Dominica",
-    badge: "Direct / Feeder",
-  },
-  {
-    id: "par-dom",
-    origin: "PAR",
-    destination: "DOM",
-    title: "🥐 Paris → Dominica",
-    badge: "Flight + Ferry",
-  },
-  {
-    id: "lon-dom",
-    origin: "LON",
-    destination: "DOM",
-    title: "🇬🇧 London → Dominica",
-    badge: "Stitched Flight",
-  },
-];
+import type { ShowcaseCorridor } from "../types";
 
 interface ShowcasePillsProps {
+  corridors: ShowcaseCorridor[];
   onSelectRoute: (origin: string, destination: string) => void;
   currentOrigin?: string;
   currentDestination?: string;
@@ -45,11 +9,16 @@ interface ShowcasePillsProps {
 }
 
 export function ShowcasePills({
+  corridors,
   onSelectRoute,
   currentOrigin,
   currentDestination,
   disabled = false,
 }: ShowcasePillsProps) {
+  if (corridors.length === 0) {
+    return null;
+  }
+
   return (
     <div className="w-full max-w-4xl px-2 mb-4 animate-fade-in">
       <div className="flex items-center justify-between mb-2">
@@ -62,7 +31,7 @@ export function ShowcasePills({
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-        {SHOWCASE_CORRIDORS.map((c) => {
+        {corridors.map((c) => {
           const isActive =
             currentOrigin?.toUpperCase() === c.origin &&
             currentDestination?.toUpperCase() === c.destination;
