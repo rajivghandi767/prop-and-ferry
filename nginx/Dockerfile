@@ -1,5 +1,5 @@
 # Stage 1: Build React SPA
-FROM node:24-alpine AS frontend-build
+FROM node:26-alpine AS frontend-build
 WORKDIR /app
 
 COPY frontend/package*.json ./
