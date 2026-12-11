@@ -12,6 +12,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.utils import timezone as django_timezone
 import requests
 
+from core.cache import invalidate_reference_cache
 from core.constants import (
     DEFAULT_CURRENCY,
     DUFFEL_BASE_BACKOFF_SECONDS,
@@ -529,6 +530,7 @@ class Command(BaseCommand):
                 self.api_calls,
             )
 
+        invalidate_reference_cache()
         self.stdout.write(
             self.style.SUCCESS(
                 f"\n✨ DONE! Total usage: {self.api_calls} Duffel calls."
