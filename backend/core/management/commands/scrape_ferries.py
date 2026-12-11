@@ -14,6 +14,7 @@ from django.db import transaction
 from django.utils import timezone as django_timezone
 import requests
 
+from core.cache import invalidate_reference_cache
 from core.constants import (
     DB_TO_SITE_OPTS,
     DEFAULT_FERRY_DURATION_MINS,
@@ -398,6 +399,7 @@ class Command(BaseCommand):
                             f"✨ Successfully saved {len(self.sailings_to_create)} sailings!"
                         )
                     )
+                invalidate_reference_cache()
             except Exception as e:
                 self.stdout.write(
                     self.style.ERROR(

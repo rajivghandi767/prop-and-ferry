@@ -1144,5 +1144,65 @@ class Wave1HardeningTests(TestCase):
         self.assertEqual(data["showcase_corridors"][0]["origin"], "NYC")
         self.assertEqual(data["showcase_corridors"][0]["destination"], "DOM")
 
+    def test_write_time_and_etl_invalidation_busts_cached_reference_and_search_results(
+        self,
+    ) -> None:
+        from core.cache import get_search_cache_version, invalidate_search_cache
+
+        cache.clear()
+        cache.set("django.contrib.sessions.cache_sentinel", "keep-alive", timeout=300)
+
+        # Warm locations list cache
+        first_locs = self.client.get("/api/locations/")
+        self.assertEqual(first_locs.status_code, HTTPStatus.OK)
+        self.assertNotIn("SJU", {loc["code"] for loc in first_locs.json()})
+
+        # Adding a Location rotates reference + search caches via post_save on_commit
+        with self.captureOnCommitCallbacks(execute=True):
+            Location.objects.create(
+                code="SJU", name="San Juan Intl", city="San Juan", location_type="APT"
+            )
+
+        refreshed_locs = self.client.get("/api/locations/")
+        self.assertIn("SJU", {loc["code"] for loc in refreshed_locs.json()})
+
+        # Warm search cache on a date with no flights
+        target_date = date(2026, 9, 25)
+        direct_route = Route.objects.create(
+            origin=self.jfk,
+            destination=self.dom,
+            carrier=self.air,
+            flight_number="UA101",
+            departure_time=time(9, 0),
+            arrival_time=time(13, 30),
+            duration_minutes=270,
+        )
+        search_url = (
+            f"/api/routes/search/?origin=JFK&destination=DOM&date={target_date.isoformat()}"
+        )
+        initial_search = self.client.get(search_url)
+        self.assertEqual(initial_search.status_code, HTTPStatus.OK)
+        self.assertEqual(initial_search.json()["results"], [])
+        version_before = get_search_cache_version()
+
+        # Insert a FlightInstance (no per-row signal) and simulate post-ETL cache bump
+        FlightInstance.objects.create(
+            route=direct_route,
+            date=target_date,
+            price_amount=Decimal("250.00"),
+            available_seats=4,
+        )
+        invalidate_search_cache()
+        self.assertNotEqual(get_search_cache_version(), version_before)
+
+        refreshed_search = self.client.get(search_url)
+        self.assertEqual(len(refreshed_search.json()["results"]), 1)
+
+        # Unrelated keys (such as sessions or throttles) remain untouched
+        self.assertEqual(
+            cache.get("django.contrib.sessions.cache_sentinel"), "keep-alive"
+        )
+
+
 
 

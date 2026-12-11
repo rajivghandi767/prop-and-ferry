@@ -14,7 +14,13 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.throttling import ScopedRateThrottle
 
+from .cache import get_search_cache_version
 from .constants import (
+    CACHE_KEY_CARRIERS,
+    CACHE_KEY_CONFIG_PREFIX,
+    CACHE_KEY_DATES_PREFIX,
+    CACHE_KEY_LOCATIONS,
+    CACHE_KEY_SEARCH_PREFIX,
     CACHE_TTL_AVAILABLE_DATES,
     CACHE_TTL_REFERENCE,
     CACHE_TTL_SEARCH,
@@ -73,7 +79,7 @@ def get_sliding_window(today: date | None = None) -> tuple[date, date]:
 def app_config(request: Request) -> Response:
     """Return server-authoritative search window bounds, gateways, and showcase corridors."""
     today = timezone.localdate()
-    cache_key = f"prop_app_config_{today.isoformat()}"
+    cache_key = f"{CACHE_KEY_CONFIG_PREFIX}{today.isoformat()}"
     cached = cache.get(cache_key)
     if cached is not None:
         return Response(cached)
@@ -147,11 +153,11 @@ class LocationViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = LocationSerializer
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        cached = cache.get("prop_locations_list")
+        cached = cache.get(CACHE_KEY_LOCATIONS)
         if cached is not None:
             return Response(cached)
         response = super().list(request, *args, **kwargs)
-        cache.set("prop_locations_list", list(response.data), CACHE_TTL_REFERENCE)
+        cache.set(CACHE_KEY_LOCATIONS, list(response.data), CACHE_TTL_REFERENCE)
         return response
 
 
@@ -160,11 +166,11 @@ class CarrierViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CarrierSerializer
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        cached = cache.get("prop_carriers_list")
+        cached = cache.get(CACHE_KEY_CARRIERS)
         if cached is not None:
             return Response(cached)
         response = super().list(request, *args, **kwargs)
-        cache.set("prop_carriers_list", list(response.data), CACHE_TTL_REFERENCE)
+        cache.set(CACHE_KEY_CARRIERS, list(response.data), CACHE_TTL_REFERENCE)
         return response
 
 
@@ -370,7 +376,8 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
             )
 
         window_start, window_end = get_sliding_window()
-        cache_key = f"prop_dates_{origin_query}_{dest_query}"
+        search_ver = get_search_cache_version()
+        cache_key = f"{CACHE_KEY_DATES_PREFIX}{search_ver}_{origin_query}_{dest_query}"
         cached_dates = cache.get(cache_key)
         if cached_dates is not None:
             return Response(
@@ -472,10 +479,13 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
         origin_aliases = origin_loc.resolve_aliases()
         dest_aliases = dest_loc.resolve_aliases()
         window_start, window_end = get_sliding_window()
+        search_ver = get_search_cache_version()
 
         avail_dates: list[str] | None = None
         if not target_date_str:
-            dates_cache_key = f"prop_dates_{origin_query}_{dest_query}"
+            dates_cache_key = (
+                f"{CACHE_KEY_DATES_PREFIX}{search_ver}_{origin_query}_{dest_query}"
+            )
             avail_dates = cache.get(dates_cache_key)
             if avail_dates is None:
                 avail_dates = self._compute_available_dates(origin_aliases, dest_aliases)
@@ -492,7 +502,10 @@ class RouteViewSet(viewsets.ReadOnlyModelViewSet):
                 {"error": "Invalid parameters"}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        cache_key = f"prop_search_{origin_query}_{dest_query}_{target_date_str}_{transport_filter}"
+        cache_key = (
+            f"{CACHE_KEY_SEARCH_PREFIX}{search_ver}_"
+            f"{origin_query}_{dest_query}_{target_date_str}_{transport_filter}"
+        )
         cached = cache.get(cache_key)
         if cached is not None:
             response_payload = dict(cached)

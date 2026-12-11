@@ -70,8 +70,8 @@ Rather than relying on computationally expensive recursive SQL queries, `RouteVi
 Prop & Ferry calculates multi-leg travel itineraries by stitching together intersecting flights and marine sailings. Because computing dynamic routing with overnight layover logic is computationally expensive, the Backend API is heavily optimized and hardened:
 
 - **Pre-Serialization Caching:** Instead of caching raw Django HTTP responses (which breaks Django REST Framework serialization and CORS), the app intercepts requests at the view level and caches raw Python dictionary payloads in Redis. 
-- **Idempotent Search Results:** Complex route calculations are cached dynamically using a combined `prop_search_{origin}_{destination}_{date}_{transport_filter}` cache key. This guarantees that duplicate searches from users exploring the same routes and mode filters result in instantaneous, memory-served responses.
-- **Static Reference Caching:** High-volume initialization endpoints (`/api/locations/`, `/api/carriers/`, and `/api/config/`) are cached for 1 hour in Redis, reducing initial frontend load time to mere milliseconds and preventing database I/O bloat.
+- **Versioned Search Results:** Complex route calculations and available-date lookups embed a namespace version token (`prop_search_{version}_{origin}_{destination}_{date}_{transport_filter}`), delivering memory-served hits for repeated queries while allowing `O(1)` post-ETL invalidation immediately after `fetch_duffel_routes` and `scrape_ferries` finish.
+- **Static Reference Caching & Signal Invalidation:** High-volume initialization endpoints (`/api/locations/`, `/api/carriers/`, and `/api/config/`) are cached for 1 hour in Redis, and `post_save`/`post_delete` signals on `Location`, `Carrier`, and `Route` invalidate stale reference and search keys after transaction commit without touching sessions or rate-limit counters.
 - **Endpoint Hardening & Rate Limiting:** Issue and feedback submissions (`ReportedIssueViewSet` at `POST /api/reports/`) are locked to `POST`-only with DRF `ScopedRateThrottle` (`20/hour`) and strict `1000`-character message length enforcement.
 
 ### 3. Dual-Source ETL Pipeline

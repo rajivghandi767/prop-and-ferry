@@ -116,10 +116,18 @@ MAX_CONNECT_SECONDS: int = (
 )
 SEARCH_WINDOW_DAYS: int = 4  # 4-day sliding window to capture overnight connections
 
-# --- CACHE TTLs (SECONDS) ---
+# --- CACHE KEYS & TTLs (SECONDS) ---
+CACHE_KEY_CONFIG_PREFIX: str = "prop_app_config_"
+CACHE_KEY_LOCATIONS: str = "prop_locations_list"
+CACHE_KEY_CARRIERS: str = "prop_carriers_list"
+CACHE_KEY_DATES_PREFIX: str = "prop_dates_"
+CACHE_KEY_SEARCH_PREFIX: str = "prop_search_"
+CACHE_KEY_SEARCH_VERSION: str = "prop_cache_ver_search"
+CACHE_TOKEN_HEX_LENGTH: int = 12
 CACHE_TTL_REFERENCE: int = 3600  # 1 hour for locations and carriers
 CACHE_TTL_AVAILABLE_DATES: int = 900  # 15 minutes for available dates
 CACHE_TTL_SEARCH: int = 300  # 5 minutes for route search results
+CACHE_TTL_VERSION: int = 60 * 60 * 24 * 30  # 30 days for cache namespace version token
 
 # --- HTTP STATUS SETS ---
 class CloudflareHTTPStatus(IntEnum):
