@@ -11,6 +11,7 @@ import requests
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from django.db import close_old_connections, connections
 
 from core.constants import DISCORD_TIMEOUT_SECONDS
 
@@ -155,6 +156,17 @@ def post_discord_alert(
         return False
 
 
+def close_idle_db_connections() -> None:
+    """Release non-transactional DB connections so sleeping schedulers never hold stale sockets."""
+    close_old_connections()
+    for conn in connections.all(initialized_only=True):
+        if not conn.in_atomic_block:
+            try:
+                conn.close()
+            except Exception as exc:
+                logger.warning("Failed to close idle DB connection cleanly: %s", exc)
+
+
 def execute_pipeline_once(
     *,
     scheduled_utc: datetime | None = None,
@@ -182,6 +194,7 @@ def execute_pipeline_once(
     try:
         for step_name in steps:
             current_step = step_name
+            close_old_connections()
             logger.info("Running Prop & Ferry ETL step: %s", step_name)
             runner(step_name)
     except Exception as exc:
@@ -207,6 +220,8 @@ def execute_pipeline_once(
             timestamp_iso=started_iso,
         )
         raise CommandError(f"Step '{current_step}' failed: {exc}") from exc
+    finally:
+        close_idle_db_connections()
 
     finished_utc = now_fn()
     duration_str = format_duration(int((finished_utc - started_utc).total_seconds()))
