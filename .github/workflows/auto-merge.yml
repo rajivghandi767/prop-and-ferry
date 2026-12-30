@@ -44,16 +44,19 @@ jobs:
       # Major updates: leave untouched. The dep-notify workflow already
       # sends a Discord alert flagging it for manual review.
 
-  # Deterministically delete merged dependabot/* branches after CI passes.
-  # Auto-merge enabled with GITHUB_TOKEN suppresses post-merge pull_request_target
-  # closed events, and Dependabot's async cleanup hook intermittently drops deletes;
-  # workflow_run on CI/CD Pipeline completion always fires and closes that gap.
+  # Deterministically delete merged dependabot/* branches and trigger main CI/CD
+  # after PR checks pass. Auto-merge enabled with GITHUB_TOKEN suppresses both
+  # post-merge pull_request_target closed events and push events on main, while
+  # Dependabot's async cleanup hook intermittently drops deletes. workflow_run on
+  # CI/CD Pipeline completion always fires, cleans up the branch, and dispatches
+  # ci.yml on main (workflow_dispatch is explicitly allowed with GITHUB_TOKEN).
   cleanup-merged-branch:
-    name: Cleanup Merged Dependabot Branch
+    name: Cleanup Branch & Dispatch CI
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
       pull-requests: read
+      actions: write
     if: >
       (
         github.event_name == 'workflow_run' &&
@@ -70,7 +73,7 @@ jobs:
         startsWith(github.event.pull_request.head.ref, 'dependabot/')
       )
     steps:
-      - name: Delete merged Dependabot head branch
+      - name: Delete merged Dependabot branch and dispatch main CI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.event.pull_request.head.ref }}
@@ -107,14 +110,21 @@ jobs:
               "X-GitHub-Api-Version": "2022-11-28",
           }
 
-          def api_request(method: str, path: str):
-              req = urllib.request.Request(f"{api_url}{path}", headers=headers, method=method)
+          def api_request(method: str, path: str, payload=None):
+              req_headers = dict(headers)
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  req_headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(f"{api_url}{path}", data=data, headers=req_headers, method=method)
               with urllib.request.urlopen(req, timeout=15) as resp:
                   body = resp.read().decode("utf-8")
                   return resp.status, (json.loads(body) if body else None)
 
           owner = repo.split("/", 1)[0]
           merged = event_name == "pull_request_target"
+          pr_number = None
+          merge_sha = None
 
           if not merged:
               # Give GitHub's native auto-merge up to 60s to finalize the squash merge
@@ -139,6 +149,8 @@ jobs:
                       sys.exit(0)
                   if pr.get("merged_at"):
                       merged = True
+                      pr_number = pr["number"]
+                      merge_sha = pr.get("merge_commit_sha")
                       break
                   if pr.get("state") == "closed":
                       print(f"PR #{pr['number']} closed without merge; skipping cleanup.")
@@ -150,7 +162,7 @@ jobs:
                       time.sleep(5)
 
           if not merged:
-              print(f"PR for {head_branch} did not merge within polling window; skipping deletion.")
+              print(f"PR for {head_branch} did not merge within polling window; skipping cleanup.")
               sys.exit(0)
 
           ref_path = urllib.parse.quote(head_branch, safe="/")
@@ -160,8 +172,35 @@ jobs:
           except urllib.error.HTTPError as exc:
               if exc.code in (404, 422):
                   print(f"Branch already deleted: {head_branch} (HTTP {exc.code})")
+              else:
+                  body = exc.read().decode("utf-8", errors="replace")
+                  print(f"Failed to delete {head_branch}: HTTP {exc.code} {body}", file=sys.stderr)
+                  sys.exit(1)
+
+          # GITHUB_TOKEN auto-merges suppress on:push on main; dispatch ci.yml so
+          # build, push, Pi deploy, and merge notifications still run automatically.
+          if event_name != "workflow_run" or pr_number is None:
+              sys.exit(0)
+
+          _, pr_detail = api_request("GET", f"/repos/{repo}/pulls/{pr_number}")
+          merged_by = (pr_detail.get("merged_by") or {}).get("login")
+          if merged_by != "github-actions[bot]":
+              print(f"PR #{pr_number} merged by {merged_by!r}; native push trigger applies, skipping dispatch.")
+              sys.exit(0)
+
+          merge_sha = pr_detail.get("merge_commit_sha") or merge_sha
+          if merge_sha:
+              runs_query = urllib.parse.urlencode({"branch": "main", "head_sha": merge_sha, "per_page": "5"})
+              _, runs = api_request("GET", f"/repos/{repo}/actions/workflows/ci.yml/runs?{runs_query}")
+              if (runs or {}).get("total_count", 0) > 0:
+                  print(f"CI/CD Pipeline already exists for {merge_sha[:7]}; skipping dispatch.")
                   sys.exit(0)
+
+          try:
+              api_request("POST", f"/repos/{repo}/actions/workflows/ci.yml/dispatches", payload={"ref": "main"})
+              print(f"Dispatched CI/CD Pipeline on main for auto-merged PR #{pr_number} ({(merge_sha or 'unknown')[:7]})")
+          except urllib.error.HTTPError as exc:
               body = exc.read().decode("utf-8", errors="replace")
-              print(f"Failed to delete {head_branch}: HTTP {exc.code} {body}", file=sys.stderr)
+              print(f"Failed to dispatch ci.yml: HTTP {exc.code} {body}", file=sys.stderr)
               sys.exit(1)
           PY
